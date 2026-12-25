@@ -66,9 +66,27 @@ level, days, minutes, conditions and injury areas and asserts, on every one:
    `render()`, HTML built with template strings, click/change handlers bound via a
    registry. State persists to `localStorage` (key `gym-coach-v1`).
 
-The five screens match the design: **About you** (five-step intake with live BMI),
-**Today**, **During an exercise** (figure, cues, set counter, rest timer, weight
+The screens match the design: **About you** (five-step intake with live BMI),
+**Today**, **During an exercise** (3D trainer, cues, set counter, rest timer, weight
 used), **The week**, and **Food**, plus a **Progress** tab and a safety-hold screen.
+
+### 3D exercise trainer (new design)
+Each exercise is shown by an animated **3D trainer** (three.js, via `gym-demo.js`)
+instead of a static drawing:
+
+- play/pause, a scrub bar, a **0.5× / 1×** speed toggle;
+- **Front / Side / Back** camera angles, drag-to-rotate, and a **Muscles** overlay;
+- tappable cue steps that jump the model to that point, and a "filmed demo on
+  YouTube" link.
+
+It appears in the guided session, in a standalone **video demo** screen (opened by
+tapping any exercise on Today), and in an **Exercise videos** library grouped by body
+part — where movements left out of your plan are labelled with the reason. If a
+device lacks WebGL2, it falls back to the static SVG figure automatically.
+
+`gym-demo.js` is the design team's prebuilt bundle (three.js, MIT). The Trainer in
+`app.js` wraps `window.GymDemo` and is kept in a persistent detached node so the app's
+re-renders never tear down the live WebGL context.
 
 ---
 

@@ -258,12 +258,170 @@ function foodFor(f, plan) {
 }
 
 /* ------------------------------------------------------------------ *
+ *  Exercise-video helpers (new design: 3D trainer + video library)
+ * ------------------------------------------------------------------ */
+const badOf = (f) => {
+  const C = f.cond, b = real(f.area).slice();
+  if (has(C, 'bp') || has(C, 'heart') || has(f.area, 'chestop')) b.push('bp');
+  if (has(C, 'disc')) b.push('back');
+  if (has(C, 'preg')) b.push('preg');
+  if (has(C, 'osteo')) b.push('osteo');
+  return b;
+};
+const whyNot = (f, blocked, id) => {
+  if (!EX[id]) return '';
+  if (has(blocked, id)) return WHY.pain;
+  const b = badOf(f), t = EX[id][3].split(' ').find((x) => x && has(b, x));
+  return t ? WHY[t] : '';
+};
+const LIB = [
+  ['Legs', ['bsq', 'gob', 'lpr', 'box', 'spl', 'stp', 'lcu', 'clf']],
+  ['Hips', ['rdl', 'drd', 'bri', 'hex']],
+  ['Chest and shoulders', ['bbp', 'dbp', 'mcp', 'wpu', 'dsp', 'msp', 'lat']],
+  ['Back', ['pul', 'lpd', 'csr', 'scr', 'brw', 'ppa']],
+  ['Arms', ['bic', 'tri']],
+  ['Core', ['plk', 'pal', 'bug', 'brc']],
+  ['Warm-up, cardio and cool-down', ['warm', 'walk', 'bike', 'cool']]
+];
+const OTHER = { warm: 'Warm-up', cool: 'Cool-down', walk: 'Incline treadmill walk', bike: 'Stationary bike' };
+const nameOf = (id) => EX[id] ? EX[id][0] : OTHER[id];
+const cuesOf = (id) => EX[id] ? EX[id][6]
+  : id === 'warm' ? ['March on the spot until you feel warm.', 'Make big, slow arm circles each way.', 'Then do one light set of your first exercise.']
+  : id === 'cool' ? ['Walk slowly until your breathing settles.', 'One heel forward, toes up, hips back. Hold 20 seconds a side.', 'Keep your back long. A gentle pull is enough.']
+  : ['Set a pace where you can talk but not sing.', id === 'bike' ? 'Seat height: your knee stays slightly bent at the bottom.' : 'Use a gentle incline and keep your hands off the rails if steady.', 'Slow down over the last two minutes.'];
+const figOf = (id) => { const po = PO[EX[id] ? EX[id][4] : id]; return po ? { ghost: body(po[0]), solid: body(po[1]), gear: po[2] || '' } : {}; };
+
+/* ------------------------------------------------------------------ *
+ *  Trainer: a 3D animated exercise player (three.js via window.GymDemo).
+ *  Lives in a persistent, detached host node so it survives the app's
+ *  full-DOM re-renders — we re-attach it instead of rebuilding it, which
+ *  keeps the WebGL context (and the running animation) alive. Falls back
+ *  to the static SVG figure when WebGL2 is unavailable.
+ * ------------------------------------------------------------------ */
+let trainerHost = null;   // detached <div> holding the player DOM
+let trainer = null;       // { id, player, playing, slow, mus, view, step }
+const reducedMotion = () => { try { return matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { return false; } };
+const PLAY_ICON = 'M5 2l14 9-14 9z';
+const PAUSE_ICON = 'M5 3h4v16H5zM13 3h4v16h-4z';
+
+function trainerCardHTML(spec, live) {
+  const title = spec.title || 'Exercise';
+  const film = 'https://www.youtube.com/results?search_query=' + encodeURIComponent('how to do ' + title.toLowerCase() + ' correct form');
+  const steps = (spec.cues || []).map((t, i) =>
+    `<button type="button" class="gc-tr-step" data-step="${i}" style="display:flex; gap:10px; align-items:center; text-align:left; min-height:48px; padding:8px 10px; border:0; border-radius:8px; background:#F2F4F6; color:#14181C; font:inherit; cursor:pointer"><span style="font-family:'Barlow Condensed',sans-serif; font-weight:700; font-size:22px; width:16px; flex:none; color:#1553C7">${i + 1}</span><span>${esc(t)}</span></button>`
+  ).join('');
+  const stage = live
+    ? `<canvas class="gc-tr-canvas" role="img" aria-label="${esc(title)}, moving demonstration" style="display:block; width:100%; height:290px; cursor:grab"></canvas>
+       <div style="position:absolute; left:10px; right:10px; top:10px; display:flex; justify-content:space-between; gap:8px; align-items:flex-start; pointer-events:none">
+         <span class="gc-tr-cap" style="background:#14181C; color:#FFFFFF; font-weight:700; font-size:15px; padding:5px 10px; border-radius:6px"></span>
+         <span class="gc-tr-cnt" style="background:#FFFFFF; font-weight:700; font-size:15px; padding:5px 10px; border-radius:6px; white-space:nowrap"></span>
+       </div>`
+    : `<svg viewBox="10 -18 180 150" role="img" aria-label="${esc(title)}, demonstration" style="display:block; width:100%; height:290px"><path d="M14 128H186" stroke="#C9CFD6" stroke-width="2" fill="none"></path><path d="${spec.fig && spec.fig.gear || ''}" stroke="#6B747E" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round"></path><path d="${spec.fig && spec.fig.ghost || ''}" stroke="#8FB0EC" stroke-width="7" fill="none" stroke-linecap="round" stroke-linejoin="round"></path><path d="${spec.fig && spec.fig.solid || ''}" stroke="#1553C7" stroke-width="7" fill="none" stroke-linecap="round" stroke-linejoin="round"></path></svg>`;
+  const controls = live
+    ? `<div style="background:#14181C; color:#FFFFFF; display:flex; align-items:center; gap:10px; padding:6px 10px">
+         <button type="button" class="gc-tr-play" aria-label="Pause" style="width:48px; height:48px; flex:none; border:0; border-radius:8px; background:#F2B705; cursor:pointer; display:flex; align-items:center; justify-content:center"><svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><path class="gc-tr-icon" d="${PAUSE_ICON}" fill="#14181C"></path></svg></button>
+         <input type="range" class="gc-tr-bar" min="0" max="1000" value="0" aria-label="Position in the movement" style="flex:1; min-width:0; height:44px; margin:0; accent-color:#F2B705; cursor:pointer">
+         <button type="button" class="gc-tr-speed" aria-label="Switch to slow motion" style="width:60px; height:44px; flex:none; border:1.5px solid #8B949E; border-radius:8px; background:transparent; color:#FFFFFF; font:inherit; font-weight:700; cursor:pointer">1×</button>
+       </div>
+       <div style="padding:12px 12px 0; display:flex; flex-direction:column; gap:8px">
+         <div style="display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:6px">
+           <button type="button" class="gc-tr-view" data-view="front" style="min-height:44px; border:1.5px solid #9AA3AD; border-radius:8px; background:#FFFFFF; color:#14181C; font:inherit; font-size:15px; font-weight:600; cursor:pointer; padding:0 4px">Front</button>
+           <button type="button" class="gc-tr-view" data-view="side" style="min-height:44px; border:1.5px solid #9AA3AD; border-radius:8px; background:#FFFFFF; color:#14181C; font:inherit; font-size:15px; font-weight:600; cursor:pointer; padding:0 4px">Side</button>
+           <button type="button" class="gc-tr-view" data-view="back" style="min-height:44px; border:1.5px solid #9AA3AD; border-radius:8px; background:#FFFFFF; color:#14181C; font:inherit; font-size:15px; font-weight:600; cursor:pointer; padding:0 4px">Back</button>
+           <button type="button" class="gc-tr-view" data-view="muscles" style="min-height:44px; border:1.5px solid #1553C7; border-radius:8px; background:#1553C7; color:#FFFFFF; font:inherit; font-size:15px; font-weight:600; cursor:pointer; padding:0 4px">Muscles</button>
+         </div>
+         <p class="gc-tr-hint" style="margin:0; font-size:14px; color:#4A535D"></p>
+       </div>`
+    : '';
+  return `
+    <div style="width:100%; box-sizing:border-box; background:#FFFFFF; border-radius:10px; overflow:hidden; font-family:Barlow, sans-serif; font-size:16px; line-height:1.4; color:#14181C">
+      <div style="position:relative; background:#DCE2E9; height:290px">${stage}</div>
+      ${controls}
+      <div style="padding:8px 12px 12px; display:flex; flex-direction:column; gap:6px">
+        ${steps}
+        <a href="${film}" target="_blank" rel="noopener" style="display:flex; align-items:center; min-height:44px; color:#1553C7; font-weight:600">Find a filmed demo on YouTube</a>
+      </div>
+    </div>`;
+}
+
+function destroyTrainer() {
+  if (trainer && trainer.player) { try { trainer.player.destroy(); } catch (e) {} }
+  if (trainerHost) trainerHost.innerHTML = '';
+  trainer = null;
+}
+
+function buildTrainer(spec) {
+  const G = typeof window !== 'undefined' ? window.GymDemo : null;
+  const live = !!(G && G.supported());
+  if (!trainerHost) trainerHost = document.createElement('div');
+  trainerHost.innerHTML = trainerCardHTML(spec, live);
+  trainer = { id: spec.id, spec, player: null, live, playing: !reducedMotion(), slow: false, mus: true, view: '', step: -1 };
+  const host = trainerHost;
+
+  const setIcon = () => { const p = host.querySelector('.gc-tr-icon'); if (p) p.setAttribute('d', trainer.playing ? PAUSE_ICON : PLAY_ICON); const b = host.querySelector('.gc-tr-play'); if (b) b.setAttribute('aria-label', trainer.playing ? 'Pause' : 'Play'); };
+  const highlight = () => host.querySelectorAll('.gc-tr-step').forEach((el) => { el.style.background = (+el.dataset.step === trainer.step) ? '#FFF3C4' : '#F2F4F6'; });
+  const viewStyle = () => host.querySelectorAll('.gc-tr-view').forEach((el) => {
+    const on = el.dataset.view === 'muscles' ? trainer.mus : trainer.view === el.dataset.view;
+    el.style.background = on ? '#1553C7' : '#FFFFFF'; el.style.color = on ? '#FFFFFF' : '#14181C'; el.style.borderColor = on ? '#1553C7' : '#9AA3AD'; el.setAttribute('aria-pressed', on);
+  });
+
+  if (live) {
+    const canvas = host.querySelector('.gc-tr-canvas');
+    const cap = host.querySelector('.gc-tr-cap');
+    const cnt = host.querySelector('.gc-tr-cnt');
+    const bar = host.querySelector('.gc-tr-bar');
+    try {
+      trainer.player = G.create(canvas, (i) => {
+        if (cap && cap.textContent !== i.text) cap.textContent = i.text;
+        const c = G.isLoop(trainer.id) ? 'Demo' : 'Rep ' + ((i.rep - 1) % 12 + 1);
+        if (cnt && cnt.textContent !== c) cnt.textContent = c;
+        if (bar && (document.activeElement !== bar || i.playing)) bar.value = Math.round(i.at * 1000);
+      });
+      trainer.player.load(trainer.id);
+      trainer.player.play(trainer.playing);
+      trainer.player.speed(trainer.slow ? .5 : 1);
+      trainer.player.muscles(trainer.mus);
+    } catch (e) { trainer.player = null; }
+
+    const hint = host.querySelector('.gc-tr-hint');
+    if (hint) { const mus = G.has(trainer.id) ? G.muscles(trainer.id) : []; hint.textContent = (mus.length ? 'Works your ' + mus.join(' and ') + '. ' : '') + 'Drag the picture to turn it. Tap a step to see it.'; }
+
+    const play = host.querySelector('.gc-tr-play');
+    if (play) play.addEventListener('click', () => { trainer.playing = !trainer.playing; trainer.player && trainer.player.play(trainer.playing); trainer.step = -1; setIcon(); highlight(); });
+    const speed = host.querySelector('.gc-tr-speed');
+    if (speed) speed.addEventListener('click', () => { trainer.slow = !trainer.slow; trainer.player && trainer.player.speed(trainer.slow ? .5 : 1); speed.textContent = trainer.slow ? '0.5×' : '1×'; speed.setAttribute('aria-label', trainer.slow ? 'Slow motion on, switch to normal speed' : 'Switch to slow motion'); });
+    if (bar) bar.addEventListener('input', () => { if (!trainer.player) return; trainer.player.play(false); trainer.player.seek(bar.value / 1000); trainer.playing = false; trainer.step = -1; setIcon(); highlight(); });
+    host.querySelectorAll('.gc-tr-view').forEach((el) => el.addEventListener('click', () => {
+      const v = el.dataset.view;
+      if (v === 'muscles') { trainer.mus = !trainer.mus; trainer.player && trainer.player.muscles(trainer.mus); }
+      else { trainer.view = v; trainer.player && trainer.player.view(v); }
+      viewStyle();
+    }));
+  }
+
+  // Cue steps are tappable (seek) when a live player exists; harmless otherwise.
+  host.querySelectorAll('.gc-tr-step').forEach((el) => el.addEventListener('click', () => {
+    const i = +el.dataset.step;
+    if (trainer.player && G) { trainer.player.play(false); trainer.player.seek((G.marks(trainer.id) || [])[i] || 0); trainer.playing = false; setIcon(); }
+    trainer.step = i; highlight();
+  }));
+}
+
+function syncTrainer(spec) {
+  if (!spec) { destroyTrainer(); return; }
+  const slot = document.getElementById('gc-trainer-slot');
+  if (!slot) { destroyTrainer(); return; }
+  if (!trainer || trainer.id !== spec.id) buildTrainer(spec);
+  if (trainerHost && trainerHost.parentNode !== slot) slot.appendChild(trainerHost);
+}
+
+/* ------------------------------------------------------------------ *
  *  State + persistence
  * ------------------------------------------------------------------ */
 const todayIdx = () => (new Date().getDay() + 6) % 7;
 
 let state = {
-  screen: 'consent',            // consent | intake | hold | app | sess | done
+  screen: 'consent',            // consent | intake | hold | app | sess | done | demo | lib
   step: 0,
   f: { ...EMPTY },
   tab: 'today',
@@ -274,6 +432,7 @@ let state = {
   weights: [],
   wIn: '',
   sess: null,
+  demo: null,                   // { list:[ids], i, from }
   sure: false
 };
 
@@ -358,8 +517,21 @@ function render() {
   else if (S.screen === 'app') html = viewApp();
   else if (S.screen === 'sess') html = viewSession();
   else if (S.screen === 'done') html = viewDone();
+  else if (S.screen === 'demo') html = viewDemo();
+  else if (S.screen === 'lib') html = viewLib();
   root.innerHTML = html;
   bindHandlers();
+
+  // Attach / rebuild / tear down the 3D trainer for the current screen.
+  if (S.screen === 'sess' && S.sess && !S.sess.hurt) {
+    const it = S.sess.items[S.sess.i];
+    syncTrainer({ id: it.id, title: it.name, cues: cuesOf(it.id), fig: figOf(it.id) });
+  } else if (S.screen === 'demo' && S.demo) {
+    const id = S.demo.list[S.demo.i];
+    syncTrainer({ id, title: nameOf(id), cues: cuesOf(id), fig: figOf(id) });
+  } else {
+    syncTrainer(null);
+  }
 }
 
 /* ------------------------------------------------------------------ *
@@ -552,12 +724,19 @@ function tabToday(P, today) {
       ${d.train ? `<button type="button" data-click="${startSession}" style="background:#F2B705; color:#14181C; border-radius:8px; font-weight:700; font-size:17px; min-height:54px">Start session</button>` : ''}
     </div>`;
 
+  const openLib = act(() => setState({ screen: 'lib' }, { save: false }));
+  const libBtn = `<button class="side" type="button" data-click="${openLib}">All exercise videos</button>`;
+
   let listOrRest = '';
   if (d.train) {
-    const items = d.items.map((it, i) => `<li style="display:flex; justify-content:space-between; gap:12px; padding:13px 0; border-top:${i ? '1px solid #DDE1E6' : '0'}"><span style="font-weight:600">${it.name}</span><span class="muted" style="white-space:nowrap">${dose(it)}</span></li>`).join('');
-    listOrRest = `<ol style="list-style:none; margin:0; padding:0 16px; background:#FFFFFF; border-radius:10px">${items}</ol>`;
+    const items = d.items.map((it, i) => {
+      const open = act(() => setState({ screen: 'demo', demo: { list: d.items.map((z) => z.id), i, from: 'app' } }, { save: false }));
+      const play = `<span style="width:30px; height:30px; flex:none; border-radius:6px; background:#1553C7; display:flex; align-items:center; justify-content:center"><svg width="14" height="14" viewBox="0 0 22 22" aria-hidden="true"><path d="M5 2l14 9-14 9z" fill="#FFFFFF"></path></svg></span>`;
+      return `<li style="border-top:${i ? '1px solid #DDE1E6' : '0'}"><button type="button" data-click="${open}" aria-label="${esc(it.name + ', ' + dose(it) + ', watch video')}" style="width:100%; background:none; padding:10px 0; display:flex; align-items:center; gap:12px; text-align:left; min-height:52px">${play}<span style="flex:1; font-weight:600">${it.name}</span><span class="muted" style="white-space:nowrap">${dose(it)}</span></button></li>`;
+    }).join('');
+    listOrRest = `<ol style="list-style:none; margin:0; padding:0 16px; background:#FFFFFF; border-radius:10px">${items}</ol>${libBtn}`;
   } else {
-    listOrRest = `<div class="card">Muscle is built between sessions. An easy walk of 20 to 30 minutes is plenty today, and sleep matters more than an extra workout.</div>`;
+    listOrRest = `${libBtn}<div class="card">Muscle is built between sessions. An easy walk of 20 to 30 minutes is plenty today, and sleep matters more than an extra workout.</div>`;
   }
 
   const swaps = P.swaps.length ? `
@@ -697,14 +876,13 @@ function sessionAlt(it, blk) {
 function viewSession() {
   const S = state, s = S.sess;
   if (!s) { setState({ screen: 'app', sess: null }, { save: false }); return ''; }
-  const it = s.items[s.i], E = EX[it.id], po = PO[E ? E[4] : it.id];
+  const it = s.items[s.i], E = EX[it.id];
   const n = s.items[s.i + 1], last = s.set + 1 >= it.sets, kg = S.kg[it.id];
 
   const up = (p) => setState({ sess: { ...s, ...p } });
   const go = (p) => s.i + 1 < s.items.length ? up({ i: s.i + 1, set: 0, rest: 0, hurt: false, msg: '', ...p }) : setState({ screen: 'done' });
   const quit = act(() => setState({ screen: 'app', sess: null }));
 
-  const solid = po && po[1];
   const setLabel = it.sets > 1 ? s.set + ' of ' + it.sets + ' sets done' : 'One block';
   const doseText = it.sets > 1 ? it.sets + ' sets of ' + it.reps + (it.reps.indexOf('sec') < 0 ? ' reps' : '') : it.reps;
   const pos = s.name + ', part ' + (s.i + 1) + ' of ' + s.items.length;
@@ -746,46 +924,8 @@ function viewSession() {
       </div>`;
   }
 
-  // Normal exercise view
-  const cues = E ? E[6]
-    : it.id === 'warm' ? ['Walk or cycle easily until you feel warm.', 'Ten slow arm circles, leg swings and hip circles each way.', 'Do one light set of your first exercise.']
-    : it.id === 'cool' ? ['Walk slowly until your breathing settles.', 'Hold a gentle stretch for calves, thighs, hips and chest, 20 seconds each.', 'Drink some water before you leave.']
-    : ['Set a pace where you can talk but not sing.', it.id === 'bike' ? 'Seat height: your knee stays slightly bent at the bottom.' : 'Use a gentle incline and keep your hands off the rails if steady.', 'Slow down over the last two minutes.'];
-
-  // figure
-  let figure = '';
-  if (po) {
-    const ghost = po[0] ? body(po[0]) : '';
-    const solidPath = body(solid);
-    const gear = po[2] || '';
-    const wt = po[3] ? c(solid.w[0], solid.w[1], 8) + (solid.w2 ? c(solid.w2[0], solid.w2[1], 8) : '') : '';
-    const legend = po[0] ? 'Pale is the start, dark is the finish' : 'Hold or keep this position';
-    figure = `
-      <div class="card" style="padding:8px 12px"><svg viewBox="10 -18 180 150" role="img" aria-label="${esc(it.name)}: body position at the end of the movement" style="display:block; width:100%; height:190px">
-        <path d="M14 128H186" stroke="#C9CFD6" stroke-width="2" fill="none"></path>
-        <path d="${gear}" stroke="#6B747E" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round"></path>
-        <path d="${ghost}" stroke="#A9C3F2" stroke-width="7" fill="none" stroke-linecap="round" stroke-linejoin="round"></path>
-        <path d="${solidPath}" stroke="#1553C7" stroke-width="7" fill="none" stroke-linecap="round" stroke-linejoin="round"></path>
-        <path d="${wt}" fill="#D7263D"></path></svg>
-        <p class="muted" style="font-size:14px; text-align:center">${legend}</p></div>`;
-  }
-
-  // swap / hurt buttons (only for real exercises)
-  let actionBtns = '';
-  if (E) {
-    const swap = act(() => {
-      const id = sessionAlt(it, S.blocked);
-      if (id) {
-        const items = s.items.slice();
-        items[s.i] = { ...it, id, name: EX[id][0], reps: id === 'plk' ? '15–30 sec' : (it.reps.indexOf('sec') >= 0 ? '10–12' : it.reps) };
-        up({ items, rest: 0, msg: 'Swapped from ' + it.name.toLowerCase() + '. It works the same muscles.' });
-      } else up({ msg: 'Nothing else safe fits here. Do the next exercise first or ask to share the machine.' });
-    });
-    const hurt = act(() => up({ hurt: true, rest: 0 }));
-    actionBtns = `<div style="display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:10px"><button class="side" type="button" data-click="${swap}">Machine is taken</button><button class="side" type="button" data-click="${hurt}" style="color:#B01C30">This hurts</button></div>`;
-  }
-
-  const cuesHtml = `<ol style="margin:0; padding-left:22px; display:flex; flex-direction:column; gap:6px">${cues.map((ct) => `<li>${ct}</li>`).join('')}</ol>`;
+  // Normal exercise view — the 3D trainer (cues live inside it) mounts into the slot.
+  const trainerSlot = `<div id="gc-trainer-slot"></div>`;
 
   // weight control (only for weighted exercises: real EX that isn't bodyweight)
   let loadCard = '';
@@ -805,9 +945,24 @@ function viewSession() {
       </div>`;
   }
 
-  const msg = s.msg ? `<p role="status" class="muted" style="font-size:15px">${esc(s.msg)}</p>` : '<p role="status" class="muted" style="font-size:15px"></p>';
+  const msg = `<p role="status" class="muted" style="font-size:15px">${esc(s.msg || '')}</p>`;
 
-  // footer: rest timer + primary button
+  // swap / hurt buttons (footer, above the set button — only for real exercises)
+  let actionBtns = '';
+  if (E) {
+    const swap = act(() => {
+      const id = sessionAlt(it, S.blocked);
+      if (id) {
+        const items = s.items.slice();
+        items[s.i] = { ...it, id, name: EX[id][0], reps: id === 'plk' ? '15–30 sec' : (it.reps.indexOf('sec') >= 0 ? '10–12' : it.reps) };
+        up({ items, rest: 0, msg: 'Swapped from ' + it.name.toLowerCase() + '. It works the same muscles.' });
+      } else up({ msg: 'Nothing else safe fits here. Do the next exercise first or ask to share the machine.' });
+    });
+    const hurt = act(() => up({ hurt: true, rest: 0 }));
+    actionBtns = `<div style="display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:10px"><button class="side" type="button" data-click="${swap}">Machine is taken</button><button class="side" type="button" data-click="${hurt}" style="color:#B01C30">This hurts</button></div>`;
+  }
+
+  // footer: swap/hurt + rest timer + primary button
   const resting = s.rest > 0;
   const clock = Math.floor(s.rest / 60) + ':' + String(s.rest % 60).padStart(2, '0');
   const btnLabel = resting ? 'Skip rest' : it.sets > 1 ? (last ? 'Last set done' : 'Set ' + (s.set + 1) + ' done') : n ? 'Done. Next: ' + n.name : 'Finish session';
@@ -818,14 +973,17 @@ function viewSession() {
     up({ set: cur.set + 1, rest: it.rest, until: Date.now() + it.rest * 1000, msg: '' });
   });
   const footer = `
-    <div style="padding:12px 20px 20px; background:#FFFFFF; display:flex; gap:12px; align-items:center">
-      ${resting ? `<p style="font-family:'Barlow Condensed',sans-serif; font-weight:700; font-size:38px; line-height:1; min-width:78px">${clock}</p>` : ''}
-      <button class="main" type="button" data-click="${doSet}" style="flex:1">${btnLabel}</button>
+    <div style="padding:10px 20px 16px; background:#FFFFFF; display:flex; flex-direction:column; gap:10px">
+      ${actionBtns}
+      <div style="display:flex; gap:12px; align-items:center">
+        ${resting ? `<p id="gc-clock" style="font-family:'Barlow Condensed',sans-serif; font-weight:700; font-size:38px; line-height:1; min-width:78px">${clock}</p>` : ''}
+        <button class="main" type="button" data-click="${doSet}" style="flex:1">${btnLabel}</button>
+      </div>
     </div>`;
 
   return header + `
     <div class="scroll" style="padding:16px 20px; display:flex; flex-direction:column; gap:16px">
-      ${figure}${actionBtns}${cuesHtml}${loadCard}${msg}
+      ${trainerSlot}${loadCard}${msg}
     </div>${footer}`;
 }
 
@@ -858,14 +1016,68 @@ function viewDone() {
 }
 
 /* ------------------------------------------------------------------ *
- *  Rest timer: tick every 500ms while resting (survives reload via `until`)
+ *  Screen: standalone exercise video (demo)
+ * ------------------------------------------------------------------ */
+function viewDemo() {
+  const S = state, q = S.demo;
+  if (!q) { setState({ screen: 'app' }, { save: false }); return ''; }
+  const id = q.list[q.i], w = whyNot(S.f, S.blocked, id);
+  const back = act(() => setState({ screen: q.from || 'app' }, { save: false }));
+  const prev = act(() => setState({ demo: { ...q, i: (q.i - 1 + q.list.length) % q.list.length } }, { save: false }));
+  const next = act(() => setState({ demo: { ...q, i: (q.i + 1) % q.list.length } }, { save: false }));
+  const warn = w ? `<div class="card" style="background:#FFF3C4; font-weight:600">Not in your plan because of ${w}. Check with your doctor or physio before trying it.</div>` : '';
+  return `
+  <div style="background:#14181C; color:#FFFFFF; padding:10px 20px 16px; display:flex; flex-direction:column; gap:4px">
+    <button type="button" data-click="${back}" style="background:none; color:#FFFFFF; font-weight:600; text-decoration:underline; padding:0; align-self:flex-start">Back</button>
+    <h1 style="font-size:34px">${nameOf(id)}</h1>
+  </div>
+  <div class="scroll" style="padding:16px 20px; display:flex; flex-direction:column; gap:14px">
+    ${warn}
+    <div id="gc-trainer-slot"></div>
+  </div>
+  <div style="padding:12px 20px 20px; background:#FFFFFF; display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:10px"><button class="side" type="button" data-click="${prev}">Previous video</button><button class="side" type="button" data-click="${next}">Next video</button></div>`;
+}
+
+/* ------------------------------------------------------------------ *
+ *  Screen: exercise-video library
+ * ------------------------------------------------------------------ */
+function viewLib() {
+  const S = state, f = S.f;
+  const close = act(() => setState({ screen: 'app' }, { save: false }));
+  const all = [].concat(...LIB.map((g) => g[1]));
+  const groups = LIB.map(([title, ids]) => {
+    const items = ids.map((id) => {
+      const w = whyNot(f, S.blocked, id);
+      const open = act(() => setState({ screen: 'demo', demo: { list: all, i: all.indexOf(id), from: 'lib' } }, { save: false }));
+      const note = w ? `<span style="font-size:14px; color:#8A1525">Left out of your plan because of ${w}</span>` : '';
+      return `<button type="button" data-click="${open}" style="background:#FFFFFF; border-radius:8px; padding:10px 14px; text-align:left; display:flex; flex-direction:column; justify-content:center; min-height:52px"><span style="font-weight:600">${nameOf(id)}</span>${note}</button>`;
+    }).join('');
+    return `<div class="col" style="gap:8px"><h2 style="font-size:24px">${title}</h2>${items}</div>`;
+  }).join('');
+  return `
+  <div style="background:#14181C; color:#FFFFFF; padding:10px 20px 16px; display:flex; flex-direction:column; gap:4px">
+    <button type="button" data-click="${close}" style="background:none; color:#FFFFFF; font-weight:600; text-decoration:underline; padding:0; align-self:flex-start">Back</button>
+    <h1 style="font-size:34px">Exercise videos</h1>
+  </div>
+  <div class="scroll" style="padding:16px 20px 24px; display:flex; flex-direction:column; gap:18px">${groups}</div>`;
+}
+
+/* ------------------------------------------------------------------ *
+ *  Rest timer: tick every 500ms while resting (survives reload via `until`).
+ *  Updates the clock text in place so the 3D trainer is never re-rendered;
+ *  only when rest hits 0 do we re-render (trainer is preserved via move).
  * ------------------------------------------------------------------ */
 if (typeof document !== 'undefined') {
   setInterval(() => {
     const s = state.sess;
-    if (state.screen === 'sess' && s && s.rest > 0 && s.until) {
+    if (state.screen === 'sess' && s && !s.hurt && s.rest > 0 && s.until) {
       const left = Math.max(0, Math.ceil((s.until - Date.now()) / 1000));
-      if (left !== s.rest) setState({ sess: { ...s, rest: left } }, { save: false });
+      if (left !== s.rest) {
+        s.rest = left;
+        const clockEl = document.getElementById('gc-clock');
+        if (clockEl) clockEl.textContent = Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0');
+        if (left === 0) { persist(); render(); }
+      }
     }
   }, 500);
 }
