@@ -421,7 +421,8 @@ function syncTrainer(spec) {
 const todayIdx = () => (new Date().getDay() + 6) % 7;
 
 let state = {
-  screen: 'consent',            // consent | intake | hold | app | sess | done | demo | lib
+  screen: 'consent',            // consent | intake | hold | app | sess | done | demo
+  // app tabs: today | week | videos | food | me
   step: 0,
   f: { ...EMPTY },
   tab: 'today',
@@ -518,7 +519,6 @@ function render() {
   else if (S.screen === 'sess') html = viewSession();
   else if (S.screen === 'done') html = viewDone();
   else if (S.screen === 'demo') html = viewDemo();
-  else if (S.screen === 'lib') html = viewLib();
   root.innerHTML = html;
   bindHandlers();
 
@@ -696,18 +696,35 @@ function viewApp() {
   let body = '';
   if (S.tab === 'today') body = tabToday(P, today);
   else if (S.tab === 'week') body = tabWeek(P, today);
+  else if (S.tab === 'videos') body = tabVideos();
   else if (S.tab === 'food') body = tabFood(P);
   else if (S.tab === 'me') body = tabProgress(P, f);
 
-  const tabs = [['Today', 'today'], ['Week', 'week'], ['Food', 'food'], ['Progress', 'me']].map(([label, k]) => {
+  const tabs = [['Today', 'today'], ['Week', 'week'], ['Videos', 'videos'], ['Food', 'food'], ['Progress', 'me']].map(([label, k]) => {
     const cur = S.tab === k;
     const go = act(() => setState({ tab: k, sure: false, ...(k === 'today' ? { day: today } : {}) }, { save: false }));
-    return `<button type="button" aria-current="${cur ? 'page' : 'false'}" data-click="${go}" style="background:none; min-height:60px; font-weight:700; font-size:15px; color:${cur ? '#1553C7' : '#4A535D'}; border-top:4px solid ${cur ? '#1553C7' : 'transparent'}">${label}</button>`;
+    return `<button type="button" aria-current="${cur ? 'page' : 'false'}" data-click="${go}" style="background:none; min-height:60px; font-weight:700; font-size:14px; color:${cur ? '#1553C7' : '#4A535D'}; border-top:4px solid ${cur ? '#1553C7' : 'transparent'}">${label}</button>`;
   }).join('');
 
   return `
   <div class="scroll col">${body}</div>
-  <nav aria-label="Main" style="display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); background:#FFFFFF; border-top:1px solid #C9CFD6">${tabs}</nav>`;
+  <nav aria-label="Main" style="display:grid; grid-template-columns:repeat(5, minmax(0,1fr)); background:#FFFFFF; border-top:1px solid #C9CFD6">${tabs}</nav>`;
+}
+
+/* Videos tab — the exercise-video library inside the app shell (keeps the nav). */
+function tabVideos() {
+  const S = state, f = S.f;
+  const all = [].concat(...LIB.map((g) => g[1]));
+  const groups = LIB.map(([title, ids]) => {
+    const items = ids.map((id) => {
+      const w = whyNot(f, S.blocked, id);
+      const open = act(() => setState({ screen: 'demo', demo: { list: all, i: all.indexOf(id), from: 'videos' } }, { save: false }));
+      const note = w ? `<span style="font-size:14px; color:#8A1525">Left out of your plan because of ${w}</span>` : '';
+      return `<button type="button" data-click="${open}" style="background:#FFFFFF; border-radius:8px; padding:10px 14px; text-align:left; display:flex; flex-direction:column; justify-content:center; min-height:52px"><span style="font-weight:600">${nameOf(id)}</span>${note}</button>`;
+    }).join('');
+    return `<div class="col" style="gap:8px"><h2 style="font-size:24px">${title}</h2>${items}</div>`;
+  }).join('');
+  return `<div style="padding:24px 20px 24px; display:flex; flex-direction:column; gap:18px"><h1 style="font-size:38px">Exercise videos</h1>${groups}</div>`;
 }
 
 function sub(x) { return x.train ? 'About ' + x.mins + ' minutes, ' + x.items.length + ' parts' : x.sub; }
@@ -724,13 +741,13 @@ function tabToday(P, today) {
       ${d.train ? `<button type="button" data-click="${startSession}" style="background:#F2B705; color:#14181C; border-radius:8px; font-weight:700; font-size:17px; min-height:54px">Start session</button>` : ''}
     </div>`;
 
-  const openLib = act(() => setState({ screen: 'lib' }, { save: false }));
+  const openLib = act(() => setState({ tab: 'videos' }, { save: false }));
   const libBtn = `<button class="side" type="button" data-click="${openLib}">All exercise videos</button>`;
 
   let listOrRest = '';
   if (d.train) {
     const items = d.items.map((it, i) => {
-      const open = act(() => setState({ screen: 'demo', demo: { list: d.items.map((z) => z.id), i, from: 'app' } }, { save: false }));
+      const open = act(() => setState({ screen: 'demo', demo: { list: d.items.map((z) => z.id), i, from: 'today' } }, { save: false }));
       const play = `<span style="width:30px; height:30px; flex:none; border-radius:6px; background:#1553C7; display:flex; align-items:center; justify-content:center"><svg width="14" height="14" viewBox="0 0 22 22" aria-hidden="true"><path d="M5 2l14 9-14 9z" fill="#FFFFFF"></path></svg></span>`;
       return `<li style="border-top:${i ? '1px solid #DDE1E6' : '0'}"><button type="button" data-click="${open}" aria-label="${esc(it.name + ', ' + dose(it) + ', watch video')}" style="width:100%; background:none; padding:10px 0; display:flex; align-items:center; gap:12px; text-align:left; min-height:52px">${play}<span style="flex:1; font-weight:600">${it.name}</span><span class="muted" style="white-space:nowrap">${dose(it)}</span></button></li>`;
     }).join('');
@@ -1022,7 +1039,7 @@ function viewDemo() {
   const S = state, q = S.demo;
   if (!q) { setState({ screen: 'app' }, { save: false }); return ''; }
   const id = q.list[q.i], w = whyNot(S.f, S.blocked, id);
-  const back = act(() => setState({ screen: q.from || 'app' }, { save: false }));
+  const back = act(() => setState({ screen: 'app', tab: q.from || 'today' }, { save: false }));
   const prev = act(() => setState({ demo: { ...q, i: (q.i - 1 + q.list.length) % q.list.length } }, { save: false }));
   const next = act(() => setState({ demo: { ...q, i: (q.i + 1) % q.list.length } }, { save: false }));
   const warn = w ? `<div class="card" style="background:#FFF3C4; font-weight:600">Not in your plan because of ${w}. Check with your doctor or physio before trying it.</div>` : '';
@@ -1036,30 +1053,6 @@ function viewDemo() {
     <div id="gc-trainer-slot"></div>
   </div>
   <div style="padding:12px 20px 20px; background:#FFFFFF; display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:10px"><button class="side" type="button" data-click="${prev}">Previous video</button><button class="side" type="button" data-click="${next}">Next video</button></div>`;
-}
-
-/* ------------------------------------------------------------------ *
- *  Screen: exercise-video library
- * ------------------------------------------------------------------ */
-function viewLib() {
-  const S = state, f = S.f;
-  const close = act(() => setState({ screen: 'app' }, { save: false }));
-  const all = [].concat(...LIB.map((g) => g[1]));
-  const groups = LIB.map(([title, ids]) => {
-    const items = ids.map((id) => {
-      const w = whyNot(f, S.blocked, id);
-      const open = act(() => setState({ screen: 'demo', demo: { list: all, i: all.indexOf(id), from: 'lib' } }, { save: false }));
-      const note = w ? `<span style="font-size:14px; color:#8A1525">Left out of your plan because of ${w}</span>` : '';
-      return `<button type="button" data-click="${open}" style="background:#FFFFFF; border-radius:8px; padding:10px 14px; text-align:left; display:flex; flex-direction:column; justify-content:center; min-height:52px"><span style="font-weight:600">${nameOf(id)}</span>${note}</button>`;
-    }).join('');
-    return `<div class="col" style="gap:8px"><h2 style="font-size:24px">${title}</h2>${items}</div>`;
-  }).join('');
-  return `
-  <div style="background:#14181C; color:#FFFFFF; padding:10px 20px 16px; display:flex; flex-direction:column; gap:4px">
-    <button type="button" data-click="${close}" style="background:none; color:#FFFFFF; font-weight:600; text-decoration:underline; padding:0; align-self:flex-start">Back</button>
-    <h1 style="font-size:34px">Exercise videos</h1>
-  </div>
-  <div class="scroll" style="padding:16px 20px 24px; display:flex; flex-direction:column; gap:18px">${groups}</div>`;
 }
 
 /* ------------------------------------------------------------------ *
