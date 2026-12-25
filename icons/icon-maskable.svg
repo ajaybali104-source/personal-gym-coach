@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- Maskable variant: full-bleed square background, content pulled into the
+       safe zone (scaled ~72% about centre) so platform masks never clip it. -->
+  <rect width="512" height="512" fill="#14181C"/>
+  <g transform="translate(256,256) scale(0.72) translate(-256,-256)" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="150" y="241" width="212" height="30" rx="15" fill="#E9ECEF"/>
+    <rect x="96"  y="196" width="30" height="120" rx="12" fill="#F2B705"/>
+    <rect x="132" y="176" width="34" height="160" rx="14" fill="#1553C7"/>
+    <rect x="346" y="176" width="34" height="160" rx="14" fill="#1553C7"/>
+    <rect x="386" y="196" width="30" height="120" rx="12" fill="#D7263D"/>
+    <rect x="72"  y="226" width="20" height="60" rx="10" fill="#8B949E"/>
+    <rect x="420" y="226" width="20" height="60" rx="10" fill="#8B949E"/>
+  </g>
+</svg>

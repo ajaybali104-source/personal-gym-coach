@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- Personal Gym Coach app icon: a dumbbell in the brand palette.
+       Ink background, central bar, brand-coloured plates (red/blue/yellow). -->
+  <rect width="512" height="512" rx="112" fill="#14181C"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <!-- central bar -->
+    <rect x="150" y="241" width="212" height="30" rx="15" fill="#E9ECEF"/>
+    <!-- left plates -->
+    <rect x="96"  y="196" width="30" height="120" rx="12" fill="#F2B705"/>
+    <rect x="132" y="176" width="34" height="160" rx="14" fill="#1553C7"/>
+    <!-- right plates -->
+    <rect x="346" y="176" width="34" height="160" rx="14" fill="#1553C7"/>
+    <rect x="386" y="196" width="30" height="120" rx="12" fill="#D7263D"/>
+    <!-- end caps -->
+    <rect x="72"  y="226" width="20" height="60" rx="10" fill="#8B949E"/>
+    <rect x="420" y="226" width="20" height="60" rx="10" fill="#8B949E"/>
+  </g>
+</svg>

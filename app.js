@@ -1,0 +1,887 @@
+/* Personal Gym Coach
+ * A standalone, offline-first web app ported from the Claude Design prototype
+ * (gym-coach-design/source/Main.dc.html) and the Personal Gym Coach PRD.
+ *
+ * The plan-building, safety-check and food logic below is ported verbatim from
+ * the prototype so the clinician-reviewable rules stay identical. The view layer
+ * is a small vanilla render loop (no framework, no build step).
+ *
+ * NOTE (from the design README + PRD): the exercise exclusions are cautious
+ * rules that NO clinician has reviewed. They must be signed off before anyone
+ * outside the team trains with this app (PRD SAF-5, Open decision #2).
+ */
+
+/* ------------------------------------------------------------------ *
+ *  Constants (ported from the prototype)
+ * ------------------------------------------------------------------ */
+const KEY = 'gym-coach-v1';
+const PC = ['#D7263D', '#1553C7', '#F2B705', '#1E8E4E', '#FFFFFF', '#D7263D', '#1553C7'];
+const PH = [58, 54, 48, 42, 36, 32, 28];
+const DOW = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const FULL = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const EMPTY = { age: '', h: '', w: '', sex: '', cond: [], sym: [], area: [], when: '', clear: '', other: '', diet: '', habit: [], allergy: [], goal: '', days: '', min: '', level: '' };
+
+const Q = {
+  sex: ['Sex', 'Used only to estimate energy needs.', [['f', 'Female'], ['m', 'Male'], ['x', 'Prefer not to say']]],
+  cond: ['Do you have any of these?', 'Pick all that apply.', [['bp', 'High blood pressure'], ['heart', 'Heart condition or past stroke'], ['diab', 'Diabetes'], ['kidney', 'Kidney disease'], ['asthma', 'Asthma'], ['thyroid', 'Thyroid condition'], ['disc', 'Slipped disc or back pain'], ['arth', 'Arthritis'], ['osteo', 'Osteoporosis'], ['preg', 'Pregnant or gave birth recently'], ['ed', 'Eating disorder, now or in the past'], ['none', 'None of these']], 1],
+  sym: ['Any of these in the last few months?', 'Any one of these needs a check-up before you train.', [['chest', 'Chest pain or pressure'], ['dizzy', 'Dizziness or fainting'], ['breath', 'Breathless with light effort'], ['palp', 'Racing or uneven heartbeat'], ['none', 'None of these']], 1],
+  area: ['Any surgery, injury or lasting pain?', 'Pick every area affected.', [['knee', 'Knee'], ['back', 'Back or spine'], ['shoulder', 'Shoulder'], ['hip', 'Hip'], ['abdomen', 'Abdomen, hernia or C-section'], ['chestop', 'Heart or chest'], ['neck', 'Neck'], ['wrist', 'Wrist or elbow'], ['ankle', 'Ankle or foot'], ['none', 'None']], 1],
+  when: ['When was the most recent one?', 'For pain with no surgery, go by when it started or last flared.', [['new', 'Under 3 months'], ['mid', '3 to 12 months'], ['old', 'Over a year ago']]],
+  clear: ['Has your doctor said you can train at a gym?', 'Asked because of the conditions or areas you picked.', [['yes', 'Yes'], ['no', 'No, or not yet']]],
+  diet: ['What do you eat?', '', [['veg', 'Vegetarian'], ['egg', 'Vegetarian with eggs'], ['non', 'Non-vegetarian'], ['vegan', 'Vegan'], ['jain', 'Jain']]],
+  habit: ['Which sound like you?', 'Pick all that apply.', [['sweet', 'Sugary drinks or sweets most days'], ['out', 'Eat out or order in often'], ['skip', 'Skip meals'], ['late', 'Eat late at night'], ['alc', 'Drink alcohol weekly'], ['lowp', 'Little protein'], ['none', 'None of these']], 1],
+  allergy: ['Allergies or foods you avoid', '', [['dairy', 'Dairy'], ['nut', 'Nuts'], ['gluten', 'Gluten'], ['soy', 'Soy'], ['fish', 'Fish'], ['none', 'None']], 1],
+  goal: ['What do you want most?', '', [['lose', 'Lose weight'], ['gain', 'Gain weight and muscle'], ['strong', 'Get stronger'], ['fit', 'Get fitter overall']]],
+  days: ['Days a week you can go', '', [['2', '2'], ['3', '3'], ['4', '4'], ['5', '5'], ['6', '6']]],
+  min: ['Minutes each time', 'Including warm-up and cool-down.', [['20', '20'], ['30', '30'], ['45', '45'], ['60', '60'], ['75', '75'], ['90', '90']]],
+  level: ['Your gym experience', '', [['new', 'Not training now'], ['some', 'Regular for a few months'], ['reg', 'Regular for over a year']]]
+};
+const STEPS = [['About you', ['sex']], ['Your health', ['cond', 'sym']], ['Surgeries and injuries', ['area', 'when', 'clear']], ['How you eat', ['diet', 'habit', 'allergy']], ['Your goal and time', ['goal', 'days', 'min', 'level']]];
+const WHY = { knee: 'your knee', back: 'your back', shoulder: 'your shoulder', hip: 'your hip', abdomen: 'your abdomen', neck: 'your neck', wrist: 'your wrist or elbow', ankle: 'your ankle or foot', bp: 'your blood pressure or heart', preg: 'pregnancy', osteo: 'your bone density', pain: 'the pain you reported' };
+
+/* name, slot, level, avoid, pose, bodyweight, cues */
+const EX = {
+  bsq: ['Barbell back squat', 'squat', 2, 'knee hip back shoulder bp abdomen preg osteo neck wrist ankle', 'bsquat', 0, ['Bar on your upper back, feet shoulder-width.', 'Sit down between your knees with your chest up.', 'Drive through your whole foot to stand.']],
+  gob: ['Goblet squat', 'squat', 1, 'knee hip abdomen wrist', 'squat', 0, ['Hold one dumbbell upright against your chest.', 'Sit down as far as your heels stay flat.', 'Keep your knees in line with your toes.']],
+  lpr: ['Leg press', 'squat', 1, 'knee hip back abdomen preg osteo', 'legpress', 0, ['Lower back stays flat on the pad.', 'Lower until your knees are at about 90 degrees.', 'Push back without locking your knees.']],
+  box: ['Sit-to-stand on a high bench', 'squat', 1, '', 'squat', 1, ['Stand in front of a bench at knee height or higher.', 'Touch it lightly with your hips, then stand.', 'Use a higher seat if your knees or hips complain.']],
+  rdl: ['Barbell Romanian deadlift', 'hinge', 2, 'back abdomen bp preg osteo hip wrist', 'hinge', 0, ['Soft knees, bar close to your legs.', 'Push your hips back until your hamstrings stretch.', 'Keep your back flat, then stand tall.']],
+  drd: ['Dumbbell Romanian deadlift', 'hinge', 1, 'back abdomen osteo hip wrist preg', 'hinge', 0, ['Dumbbells against your thighs, knees soft.', 'Slide them down as your hips move back.', 'Stop when your back wants to round.']],
+  bri: ['Glute bridge', 'hinge', 1, 'preg neck', 'bridge', 1, ['Lie on your back, heels close to your hips.', 'Lift your hips until your body is straight.', 'Pause for a second, then lower slowly.']],
+  hex: ['Standing leg push-back', 'hinge', 1, '', 'hipext', 1, ['Hold a rail and stand tall.', 'Push one leg straight back without leaning.', 'Do all reps on one side, then switch.']],
+  bbp: ['Barbell bench press', 'hpush', 2, 'shoulder bp preg wrist chestop', 'press', 0, ['Feet flat, shoulder blades pulled together.', 'Lower the bar to mid-chest.', 'Press up, and ask someone to spot heavy sets.']],
+  dbp: ['Dumbbell bench press', 'hpush', 1, 'shoulder preg wrist', 'press', 0, ['Lie back with dumbbells over your chest.', 'Lower until your elbows are level with the bench.', 'Keep your elbows slightly tucked as you press.']],
+  mcp: ['Machine chest press', 'hpush', 1, 'shoulder', 'mpress', 0, ['Set the seat so the handles are at mid-chest.', 'Press forward and breathe out.', 'Return slowly without letting the weights touch.']],
+  wpu: ['Wall push-up', 'hpush', 1, 'wrist', 'wall', 1, ['Hands on a wall at chest height.', 'Bend your elbows and bring your chest closer.', 'Stay inside the range that feels comfortable.']],
+  dsp: ['Seated dumbbell shoulder press', 'vpush', 1, 'shoulder neck bp wrist', 'ohp', 0, ['Sit with your back supported.', 'Press from ear height to overhead.', 'Keep your ribs down as you press.']],
+  msp: ['Machine shoulder press', 'vpush', 1, 'shoulder neck bp', 'ohp', 0, ['Set the handles at ear height.', 'Press up without shrugging.', 'Lower slowly.']],
+  lat: ['Dumbbell lateral raise', 'side', 1, 'shoulder neck', 'lateral', 0, ['Light dumbbells at your sides.', 'Raise out to shoulder height, no higher.', 'Lower slower than you lifted.']],
+  pul: ['Assisted pull-up', 'vpull', 2, 'shoulder neck wrist bp', 'pulldown', 0, ['Set enough assistance for clean reps.', 'Pull your elbows down to your ribs.', 'Lower to straight arms with control.']],
+  lpd: ['Lat pulldown', 'vpull', 1, 'shoulder neck', 'pulldown', 0, ['Thighs snug under the pad.', 'Pull the bar to your upper chest.', 'Let it rise slowly until your arms are long.']],
+  csr: ['Chest-supported row', 'hrow', 1, 'preg', 'mrow', 0, ['Chest stays on the pad.', 'Pull your elbows back past your ribs.', 'Squeeze your shoulder blades, then return slowly.']],
+  scr: ['Seated cable row', 'hrow', 1, 'back abdomen', 'row', 0, ['Sit tall with soft knees.', 'Pull the handle to your belly button.', 'Avoid rocking back for momentum.']],
+  brw: ['Standing band row', 'hrow', 1, '', 'srow', 1, ['Fix the band at waist height.', 'Stand tall and pull your elbows back.', 'Return slowly against the band.']],
+  spl: ['Split squat', 'lunge', 1, 'knee hip ankle', 'split', 0, ['Take a long step and stay on that line.', 'Lower straight down, back knee toward the floor.', 'Finish one side, then switch.']],
+  stp: ['Low step-up', 'lunge', 1, 'knee hip', 'step', 1, ['Whole foot on a low step.', 'Push through that foot to stand up.', 'Step down slowly, then switch sides.']],
+  lcu: ['Seated leg curl', 'curlleg', 1, 'knee', 'legcurl', 0, ['Line your knee up with the machine pivot.', 'Curl your heels under the seat.', 'Return over about three seconds.']],
+  clf: ['Standing calf raise', 'calf', 1, 'ankle', 'calf', 1, ['Balls of your feet on a step, hand on a rail.', 'Rise as high as you can and pause.', 'Lower until you feel a stretch.']],
+  plk: ['Forearm plank', 'core', 1, 'bp preg shoulder abdomen neck', 'plank', 1, ['Elbows under your shoulders.', 'Straight line from head to heels.', 'Hold 15 to 30 seconds and keep breathing. That is one set.']],
+  pal: ['Cable press-out', 'core', 1, 'abdomen', 'pallof', 0, ['Stand side-on to a cable at chest height.', 'Press the handle straight out from your chest.', 'Do not let it twist you. Switch sides.']],
+  bug: ['Dead bug', 'core', 1, 'preg abdomen neck', 'bug', 1, ['On your back, arms and knees up.', 'Lower the opposite arm and leg.', 'Keep your lower back on the floor.']],
+  brc: ['Standing brace and breathe', 'core', 1, '', 'pallof', 1, ['Stand tall with your hands out in front.', 'Breathe out slowly and gently draw your belly in.', 'Hold for one breath, then relax.']],
+  ppa: ['Band pull-apart', 'rear', 1, '', 'apart', 1, ['Hold a light band at chest height.', 'Pull your hands apart until the band meets your chest.', 'Return slowly. Use a lighter band if it pinches.']],
+  bic: ['Dumbbell curl', 'bi', 1, 'wrist', 'curl', 0, ['Elbows stay by your sides.', 'Curl up without swinging.', 'Lower fully.']],
+  tri: ['Cable pressdown', 'tri', 1, 'wrist', 'pressdown', 0, ['Elbows pinned to your sides.', 'Push down until your arms are straight.', 'Let it rise slowly to 90 degrees.']]
+};
+const T = {
+  A: ['Full body A', 'squat hpush hrow hinge core vpull side'], B: ['Full body B', 'hinge vpull vpush lunge core hrow bi'], C: ['Full body C', 'squat hrow hpush curlleg core tri calf'],
+  U: ['Upper body', 'hpush vpull hrow vpush rear bi tri'], L: ['Lower body', 'squat hinge curlleg lunge calf core'],
+  P: ['Push', 'hpush vpush side tri hpush core'], Q: ['Pull', 'vpull hrow rear bi hinge core']
+};
+
+/* ---- figure drawing (ported verbatim) ---- */
+const c = (x, y, r) => `M${x - r} ${y}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0`;
+const ST = { h: [97, 11], s: [95, 26], p: [95, 64], k: [95, 94], a: [95, 124], f: 1 };
+const SEAT = { h: [82, 46], s: [80, 62], p: [76, 102], k: [106, 102], a: [108, 124], f: 1 };
+const PO = {
+  squat: [{ ...ST, e: [100, 45], w: [109, 36] }, { h: [103, 40], s: [96, 54], p: [80, 90], k: [108, 97], a: [95, 124], f: 1, e: [102, 72], w: [112, 60] }, '', 1],
+  bsquat: [{ ...ST, e: [84, 42], w: [90, 26] }, { h: [105, 40], s: [96, 54], p: [80, 90], k: [108, 97], a: [95, 124], f: 1, e: [84, 68], w: [90, 52] }, '', 1],
+  legpress: [{ h: [37, 58], s: [45, 72], p: [68, 104], k: [73, 74], a: [101, 85], e: [50, 92], w: [66, 98] }, { h: [37, 58], s: [45, 72], p: [68, 104], k: [90, 83], a: [118, 75], e: [50, 92], w: [66, 98] }, 'M32 70L60 114H84M112 58L130 92'],
+  hinge: [{ ...ST, e: [97, 46], w: [101, 66] }, { h: [132, 50], s: [117, 56], p: [80, 69], k: [97, 94], a: [95, 124], f: 1, e: [117, 76], w: [116, 96] }, '', 1],
+  bridge: [{ h: [36, 117], s: [50, 119], p: [90, 121], k: [108, 96], a: [122, 122], f: 1, e: [66, 123], w: [84, 123] }, { h: [36, 117], s: [50, 119], p: [88, 100], k: [114, 92], a: [122, 122], f: 1, e: [66, 123], w: [84, 123] }, ''],
+  hipext: [{ ...ST, e: [108, 44], w: [124, 42] }, { ...ST, e: [108, 44], w: [124, 42], k2: [80, 90], a2: [62, 114] }, 'M127 30V126'],
+  press: [{ h: [44, 84], s: [60, 87], p: [100, 88], k: [122, 98], a: [124, 124], f: 1, e: [66, 106], w: [64, 74] }, { h: [44, 84], s: [60, 87], p: [100, 88], k: [122, 98], a: [124, 124], f: 1, e: [61, 66], w: [62, 44] }, 'M34 98H110M48 98V126M98 98V126', 1],
+  mpress: [{ ...SEAT, e: [80, 82], w: [98, 72] }, { ...SEAT, e: [100, 66], w: [120, 66] }, 'M64 44V112H96M124 54V78'],
+  wall: [{ h: [110, 24], s: [102, 37], p: [84, 72], k: [72, 98], a: [60, 124], f: 1, e: [110, 54], w: [126, 42] }, { h: [98, 16], s: [91, 30], p: [78, 68], k: [69, 96], a: [60, 124], f: 1, e: [109, 37], w: [126, 42] }, 'M131 -6V126'],
+  ohp: [{ ...SEAT, h: [80, 46], e: [94, 74], w: [98, 54] }, { ...SEAT, h: [80, 46], e: [94, 46], w: [98, 24] }, 'M64 50V112H96', 1],
+  lateral: [{ h: [100, 12], s: [100, 30], p: [100, 66], k: [108, 95], a: [111, 124], k2: [92, 95], a2: [89, 124], e: [112, 50], w: [114, 70], e2: [88, 50], w2: [86, 70] }, { h: [100, 12], s: [100, 30], p: [100, 66], k: [108, 95], a: [111, 124], k2: [92, 95], a2: [89, 124], e: [122, 33], w: [143, 33], e2: [78, 33], w2: [57, 33] }, '', 1],
+  apart: [null, { h: [100, 12], s: [100, 30], p: [100, 66], k: [108, 95], a: [111, 124], k2: [92, 95], a2: [89, 124], e: [122, 35], w: [143, 37], e2: [78, 35], w2: [57, 37] }, 'M57 44H143'],
+  pulldown: [{ ...SEAT, e: [92, 44], w: [100, 24] }, { ...SEAT, e: [90, 82], w: [102, 62] }, 'M102 -16V56M92 57H112M66 112H98'],
+  row: [{ h: [82, 48], s: [80, 64], p: [78, 104], k: [106, 96], a: [132, 108], e: [100, 70], w: [120, 74] }, { h: [80, 48], s: [78, 64], p: [78, 104], k: [106, 96], a: [132, 108], e: [66, 82], w: [90, 78] }, 'M94 78H180M138 90V118M62 112H100'],
+  mrow: [{ ...SEAT, e: [100, 70], w: [120, 72] }, { ...SEAT, e: [64, 78], w: [86, 78] }, 'M94 54V92M62 112H96M124 60V84'],
+  srow: [{ ...ST, e: [113, 40], w: [132, 48] }, { ...ST, e: [80, 44], w: [102, 50] }, 'M106 50H178M178 20V126'],
+  split: [{ h: [92, 11], s: [91, 26], p: [90, 66], k: [112, 90], a: [116, 124], f: 1, k2: [78, 94], a2: [56, 118], e: [92, 46], w: [93, 66] }, { h: [96, 33], s: [94, 48], p: [92, 88], k: [121, 92], a: [116, 124], f: 1, k2: [84, 117], a2: [56, 120], e: [95, 68], w: [96, 88] }, '', 1],
+  step: [{ h: [100, 18], s: [96, 33], p: [90, 72], k: [118, 82], a: [112, 110], f: 1, k2: [88, 100], a2: [80, 124], e: [98, 53], w: [104, 71] }, { h: [114, -3], s: [112, 12], p: [112, 50], k: [112, 80], a: [112, 110], f: 1, e: [112, 32], w: [118, 50] }, 'M94 116H138V126H94Z'],
+  legcurl: [{ ...SEAT, a: [135, 96], f: 0, e: [84, 80], w: [96, 94] }, { ...SEAT, a: [98, 124], f: 0, e: [84, 80], w: [96, 94] }, 'M64 44V112H98'],
+  calf: [{ ...ST, a: [95, 118], k: [95, 90], p: [95, 60], s: [95, 24], h: [97, 9], f: 1, e: [110, 40], w: [126, 44] }, { h: [97, -5], s: [95, 11], p: [95, 48], k: [95, 78], a: [95, 107], f: 1, e: [110, 28], w: [126, 44] }, 'M98 122H120M130 30V126'],
+  plank: [null, { h: [146, 86], s: [130, 92], p: [88, 103], k: [62, 111], a: [38, 118], e: [130, 121], w: [150, 121] }, ''],
+  pallof: [{ ...ST, e: [102, 46], w: [112, 36] }, { ...ST, e: [115, 36], w: [136, 36] }, '', 0],
+  bug: [{ h: [45, 116], s: [60, 118], p: [100, 119], k: [102, 88], a: [130, 88], e: [60, 98], w: [60, 78] }, { h: [45, 116], s: [60, 118], p: [100, 119], k: [129, 112], a: [158, 108], k2: [102, 88], a2: [130, 88], e: [46, 102], w: [30, 92] }, ''],
+  curl: [{ ...ST, e: [98, 47], w: [102, 68] }, { ...ST, e: [98, 47], w: [115, 35] }, '', 1],
+  pressdown: [{ ...ST, e: [94, 48], w: [114, 42] }, { ...ST, e: [94, 48], w: [106, 66] }, 'M122 -16L108 62'],
+  walk: [null, { h: [99, 7], s: [96, 22], p: [92, 60], k: [106, 86], a: [106, 116], f: 1, k2: [84, 88], a2: [62, 108], e: [106, 40], w: [122, 46] }, 'M50 124L140 116L150 48L136 46'],
+  bike: [null, { h: [100, 40], s: [90, 54], p: [72, 86], k: [100, 84], a: [98, 112], f: 1, e: [106, 68], w: [124, 66] }, 'M62 90H82M72 92V126M126 68V126M54 126H146' + c(98, 108, 12)]
+};
+const lim = (s, k, a, f) => k ? `M${s}L${k}L${a}` + (f ? `L${a[0] + 11} ${a[1]}` : '') : '';
+const body = (j) => j ? `M${j.s}L${j.p}` + lim(j.p, j.k, j.a, j.f) + lim(j.p, j.k2, j.a2) + lim(j.s, j.e, j.w) + lim(j.s, j.e2, j.w2) + c(j.h[0], j.h[1], 7) : '';
+
+/* ---- helpers (ported) ---- */
+const num = (v) => { const n = parseFloat(v); return isFinite(n) ? n : 0; };
+const has = (a, v) => (a || []).indexOf(v) >= 0;
+const real = (a) => (a || []).filter((v) => v !== 'none');
+const plates = (n, done, dark) => Array.from({ length: n }, (_, i) => { const on = i < done; return { h: PH[i % 7], bg: on ? PC[i % 7] : 'transparent', bd: on ? (PC[i % 7] === '#FFFFFF' ? '#6B747E' : PC[i % 7]) : (dark ? '#8B949E' : '#6B747E') }; });
+const bmiOf = (f) => { const h = num(f.h) / 100, w = num(f.w); return h >= 1.2 && h <= 2.3 && w >= 30 && w <= 300 ? w / (h * h) : 0; };
+
+/* HTML escaping for user-controlled strings (free-text notes, etc.) */
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+
+/* PRG-2: progression step per exercise. Isolation moves climb in smaller jumps
+ * than compounds (fixes the prototype's flat +2.5 kg on a 5 kg lateral raise). */
+const SMALL_SLOTS = ['side', 'bi', 'tri', 'rear', 'calf'];
+const stepFor = (id) => { const E = EX[id]; return E && SMALL_SLOTS.indexOf(E[1]) >= 0 ? 1 : 2.5; };
+
+/* ------------------------------------------------------------------ *
+ *  Safety check (ported verbatim — PRD section 8.1)
+ * ------------------------------------------------------------------ */
+function holdsFor(f) {
+  const o = [], ok = f.clear === 'yes';
+  if (num(f.age) && num(f.age) < 18) o.push('This coach is built for adults. Under 18, train with a parent’s agreement and a qualified coach in person.');
+  const s = real(f.sym);
+  if (s.length) o.push('You ticked: ' + Q.sym[2].filter((x) => has(s, x[0])).map((x) => x[1].toLowerCase()).join(', ') + '. That needs a check-up before any training.');
+  if (!ok) {
+    if (has(f.cond, 'heart') || has(f.area, 'chestop')) o.push('With a heart condition or chest surgery, get your doctor’s go-ahead first. Ask about supervised cardiac rehab too.');
+    if (f.level === 'new' && (has(f.cond, 'diab') || has(f.cond, 'kidney'))) o.push('You are starting from no training and have diabetes or kidney disease. Exercise guidelines advise a medical check first.');
+    if (has(f.cond, 'preg')) o.push('In pregnancy or soon after birth, get your doctor’s or midwife’s go-ahead first.');
+    if (real(f.area).length && (f.when === 'new' || f.when === 'mid')) o.push('Your surgery or injury was within the last year. Ask your surgeon or physio what is safe to load now.');
+  }
+  return o;
+}
+
+/* ------------------------------------------------------------------ *
+ *  Weekly plan builder (ported verbatim — PRD section 7.3 + Appendix A)
+ * ------------------------------------------------------------------ */
+function build(f, blocked) {
+  const bmi = bmiOf(f), age = num(f.age), days = num(f.days), min = num(f.min), C = f.cond;
+  const caution = has(C, 'bp') || has(C, 'heart') || has(C, 'kidney') || has(C, 'preg') || has(C, 'osteo') || age >= 60 || has(f.area, 'chestop') || (real(f.area).length > 0 && f.when === 'new');
+  let goal = f.goal; const noCut = has(C, 'ed') || has(C, 'preg') || (bmi && bmi < 18.5);
+  if (goal === 'lose' && noCut) goal = 'fit';
+  const bad = real(f.area).slice();
+  if (has(C, 'bp') || has(C, 'heart') || has(f.area, 'chestop')) bad.push('bp');
+  if (has(C, 'disc')) bad.push('back');
+  if (has(C, 'preg')) bad.push('preg');
+  if (has(C, 'osteo')) bad.push('osteo');
+  const lvl = f.level === 'reg' && !caution ? 2 : 1;
+  const sets = min < 30 || f.level === 'new' ? 2 : min >= 75 && !caution ? 4 : 3;
+  const rest = goal === 'strong' ? 120 : goal === 'gain' ? 90 : 60;
+  const reps = caution ? '10–12' : { lose: '10–15', gain: '8–12', strong: f.level === 'new' ? '8–10' : '5–8', fit: '10–12' }[goal];
+  const warm = caution || has(C, 'asthma') ? (min < 30 ? 5 : min < 45 ? 7 : 10) : (min < 30 ? 4 : 5), cool = min < 30 ? 3 : 5;
+  const per = sets * (45 + rest) / 60 + 1;
+  const want = Math.min(Math.round(min * ({ lose: .25, fit: .2, gain: 0, strong: 0 }[goal])), Math.floor(min - warm - cool - 2 * per)), cardio = min < 30 || want < 5 ? 0 : want;
+  const easy = has(bad, 'knee') || has(bad, 'hip') || has(bad, 'ankle') || has(C, 'arth') || has(C, 'preg') || bmi >= 30;
+  const cname = easy ? 'Stationary bike' : 'Incline treadmill walk', cid = easy ? 'bike' : 'walk';
+  const slots = {}; Object.keys(EX).forEach((id) => { (slots[EX[id][1]] = slots[EX[id][1]] || []).push(id); });
+  const occ = {}, sw = {};
+  const pick = (slot) => {
+    const lv = (slots[slot] || []).filter((id) => EX[id][2] <= lvl);
+    const why = (id) => has(blocked, id) ? 'pain' : EX[id][3].split(' ').find((t) => t && has(bad, t));
+    const out = lv.filter(why), good = lv.filter((id) => !why(id));
+    const n = occ[slot] || 0; occ[slot] = n + 1;
+    const strict = good.filter((id) => ['box', 'hex', 'wpu', 'brw', 'brc'].indexOf(id) < 0);
+    const pool = strict.length ? strict : good;
+    const id = pool.length ? pool[n % pool.length] : null;
+    if (out.length) {
+      const r = []; out.forEach((o) => { const t = WHY[why(o)]; if (r.indexOf(t) < 0) r.push(t); });
+      const names = out.map((o) => EX[o][0].toLowerCase()).join(', ');
+      if (!sw[slot]) sw[slot] = { use: id ? 'Using ' + pool.slice(0, 2).map((p) => EX[p][0].toLowerCase()).join(' and ') : 'No ' + { hpush: 'chest presses', vpush: 'overhead pressing', vpull: 'overhead pulling', side: 'side raises', curlleg: 'leg curls', bi: 'arm curls', tri: 'pressdowns', lunge: 'lunges or steps', calf: 'calf raises' }[slot], why: 'Left out ' + names + ' because of ' + r.join(' and ') + '.' };
+    }
+    return id;
+  };
+  const item = (id) => ({ id, name: EX[id][0], sets, reps: id === 'plk' ? '15–30 sec' : reps, rest, slot: EX[id][1] });
+  const timed = (id, name, m) => ({ id, name, sets: 1, reps: m + ' min', rest: 0, m });
+  const cap = f.level === 'new' ? 3 : f.level === 'some' || caution ? 4 : 6;
+  const lay = days <= 2 ? 'L..L...' : days === 3 ? 'L.L.L..' : cap === 3 ? { 4: 'LCL.L..', 5: 'LCLCL..', 6: 'LCLCLC.' }[days] : days === 4 ? 'LL.LL..' : cap === 4 ? { 5: 'LLCLL..', 6: 'LLCLLC.' }[days] : { 5: 'LLL.LL.', 6: 'LLLLLL.' }[days];
+  const nl = lay.split('L').length - 1, seq = { 2: 'AB', 3: 'ABC', 4: 'ULUL', 5: 'PQLUL', 6: 'PQLPQL' }[nl];
+  let li = 0;
+  const week = lay.split('').map((ch, i) => {
+    if (ch === '.') return { i, rest: true, train: false, name: 'Rest', sub: 'Recover, or take an easy walk', items: [], mins: 0, plate: '#C9CFD6' };
+    let name, items = [timed('warm', 'Warm-up', warm)], t;
+    if (ch === 'L') {
+      const k = seq[li++]; name = T[k][0];
+      const n = Math.max(2, Math.min(8, Math.floor((min - warm - cool - cardio) / per)));
+      const ids = [];
+      T[k][1].split(' ').concat(['core', 'rear', 'hrow']).forEach((s) => { if (ids.length < n) { const id = pick(s); if (id && ids.indexOf(id) < 0) ids.push(id); } });
+      ids.forEach((id) => items.push(item(id)));
+      if (cardio) items.push(timed(cid, cname, cardio));
+      t = warm + cool + cardio + ids.length * per;
+    } else {
+      name = 'Cardio and mobility'; const ids = min < 45 ? [] : ['core', 'rear'].map(pick).filter(Boolean);
+      const m = Math.min(40, Math.max(10, Math.round(min - warm - cool - ids.length * per)));
+      items.push(timed(cid, cname, m)); ids.forEach((id) => items.push(item(id))); t = warm + cool + m + ids.length * per;
+    }
+    items.push(timed('cool', 'Cool-down', cool));
+    return { i, train: true, rest: false, name, items, mins: Math.min(min, Math.round(t)), plate: ch === 'L' ? PC[(li - 1) % 4] : '#8B949E' };
+  });
+  const N = [];
+  N.push(caution || f.level === 'new' ? 'Pick weights that leave about 4 good reps in reserve. You should be able to talk between sets.' : 'Pick weights that leave about 2 good reps in reserve.');
+  if (f.clear === 'no' && (real(f.area).length || real(C).some((x) => x !== 'thyroid' && x !== 'ed'))) N.push('You haven’t been cleared by a doctor yet. Keep to light weights and book that conversation before you add more.');
+  if (f.goal === 'lose' && goal !== 'lose') N.push('I set your plan to fitness and strength. Weight loss isn’t a safe target with the answers you gave, so talk it over with your doctor.');
+  if (has(bad, 'bp')) N.push('Never hold your breath while lifting. If your reading is above 160/100, check with your doctor before training. Go by how you feel, since some heart medicines blunt your pulse.');
+  if (has(C, 'diab')) N.push('Check your sugar before and after, and carry fast sugar. If you take insulin or tablets that can cause lows, ask your doctor about adjusting around workouts.');
+  if (has(C, 'asthma')) N.push('Keep your reliever inhaler with you and don’t cut the warm-up short.');
+  if (has(C, 'thyroid')) N.push('If your thyroid levels are still being adjusted, expect more tired days and go lighter on them.');
+  if (has(C, 'kidney')) N.push('Ask your kidney team about protein, fluids and supplements before changing any of them.');
+  if (has(C, 'arth')) N.push('Mild soreness that settles within a day is usually fine. Swollen or hot joints mean rest.');
+  if (has(C, 'osteo')) N.push('Avoid sit-ups, toe touches and loaded twisting.');
+  if (has(C, 'preg')) N.push('Stop for bleeding, fluid leaking, contractions, dizziness or calf pain, and call your doctor.');
+  if (cap < days && f.level === 'new') N.push('You asked for ' + days + ' days. While you’re starting out, 3 are for lifting and the rest are easier.');
+  if (f.other.trim()) N.push('Show this to your trainer or doctor, as it isn’t built into the plan: “' + f.other.trim() + '”');
+  return { week, swaps: Object.values(sw).slice(0, 6), notes: N, goal, bmi, noCut };
+}
+
+/* ------------------------------------------------------------------ *
+ *  Food guidance (ported verbatim — PRD section 7.6)
+ *  FOD-3 fix: "Little protein" (lowp) now produces a tip.
+ * ------------------------------------------------------------------ */
+function foodFor(f, plan) {
+  const C = f.cond, w = num(f.w), h = num(f.h), age = num(f.age), A = f.allergy, D = f.diet;
+  const hide = has(C, 'ed') || has(C, 'kidney') || has(C, 'preg') || has(C, 'diab') || plan.bmi < 18.5;
+  const ref = Math.min(w, 25 * (h / 100) ** 2), r5 = (n) => Math.round(n / 5) * 5;
+  const bmr = 10 * w + 6.25 * h - 5 * age + (f.sex === 'm' ? 5 : f.sex === 'f' ? -161 : -78);
+  const keep = bmr * (num(f.days) >= 4 ? 1.5 : 1.4);
+  const cut = plan.goal === 'lose' && plan.bmi >= 23;
+  let k = cut ? Math.max(keep * .85, bmr, 1500) : plan.goal === 'gain' ? keep * 1.1 : keep;
+  k = Math.round(k / 50) * 50;
+  let src = { veg: ['Paneer', 'Curd', 'Dal', 'Rajma', 'Chana', 'Soy chunks', 'Tofu', 'Sprouts'], egg: ['Eggs', 'Paneer', 'Curd', 'Dal', 'Chana', 'Soy chunks', 'Tofu'], non: ['Chicken', 'Fish', 'Eggs', 'Curd', 'Dal', 'Paneer', 'Rajma'], vegan: ['Tofu', 'Soy chunks', 'Dal', 'Rajma', 'Chana', 'Sprouts', 'Peanuts'], jain: ['Paneer', 'Curd', 'Moong dal', 'Chana', 'Rajma', 'Tofu', 'Soy chunks'] }[D] || [];
+  const drop = []; if (has(A, 'dairy')) drop.push('Paneer', 'Curd'); if (has(A, 'soy')) drop.push('Tofu', 'Soy chunks'); if (has(A, 'nut')) drop.push('Peanuts'); if (has(A, 'fish')) drop.push('Fish');
+  src = src.filter((x) => drop.indexOf(x) < 0).concat(has(A, 'gluten') ? ['Rice', 'Jowar or bajra roti'] : ['Whole-wheat roti', 'Rice'], ['Vegetables', 'Fruit']);
+  const H = f.habit, t = [];
+  if (has(H, 'skip')) t.push('Eat regular meals. Start with a protein-rich breakfast.');
+  if (has(H, 'lowp') && !hide) t.push('You eat little protein now. Build every meal around a protein source — a palm-sized portion of paneer, dal, curd, eggs or chicken.');
+  if (has(H, 'sweet') && !has(C, 'ed')) t.push('Swap sugary drinks for water' + (has(A, 'dairy') || D === 'vegan' ? '' : ', plain chaas') + ' or unsweetened tea.');
+  if (has(H, 'out')) t.push('When you order in, choose a grilled or dal-based main and add a vegetable side.');
+  if (has(H, 'late')) t.push('Move dinner earlier when you can, especially before a morning session.');
+  if (has(H, 'alc')) t.push('Avoid alcohol the night before and the day of training.');
+  if (!has(C, 'kidney')) t.push('Put a protein food in every meal rather than one large serving.');
+  t.push('Have a light snack such as a banana 1 to 2 hours before training if you feel flat.');
+  if (D === 'vegan' || D === 'veg' || D === 'jain') t.push('Ask your doctor about a B12 test. Plant-based diets often run low.');
+  return { nums: !hide, protein: r5(ref * 1.2) + '–' + r5(ref * 1.6) + ' g', kcal: '~' + k.toLocaleString('en-IN'), msg: hide ? 'I’ve left out calorie and protein targets because of your health answers. A doctor or dietitian should set those with you.' : (cut ? 'A small cut of about 15%, so you lose weight slowly and keep muscle.' : plan.goal === 'gain' ? 'About 10% above what you burn, to support muscle gain.' : plan.goal === 'lose' ? 'Your BMI is already in the healthy range, so this keeps weight steady while training changes your shape.' : 'Roughly enough to hold your weight steady.') + ' These are estimates, so adjust to how your weight moves over 3 to 4 weeks.', src, tips: t.slice(0, 7) };
+}
+
+/* ------------------------------------------------------------------ *
+ *  State + persistence
+ * ------------------------------------------------------------------ */
+const todayIdx = () => (new Date().getDay() + 6) % 7;
+
+let state = {
+  screen: 'consent',            // consent | intake | hold | app | sess | done
+  step: 0,
+  f: { ...EMPTY },
+  tab: 'today',
+  day: todayIdx(),
+  blocked: [],
+  kg: {},
+  hist: [],
+  weights: [],
+  wIn: '',
+  sess: null,
+  sure: false
+};
+
+function load() {
+  let v = null;
+  try { v = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) {}
+  if (!v) return;
+  const f = { ...EMPTY, ...(v.f || {}) };
+  Object.assign(state, {
+    f, blocked: v.blocked || [], kg: v.kg || {}, hist: v.hist || [], weights: v.weights || [],
+    sess: v.sess || null
+  });
+  if (v.ready) {
+    // SES-5: resume an interrupted session across reloads.
+    if (v.screen === 'sess' && v.sess) state.screen = 'sess';
+    else state.screen = holdsFor(f).length ? 'hold' : 'app';
+  } else {
+    state.screen = v.consented ? 'intake' : 'consent';
+  }
+}
+
+function persist() {
+  try {
+    localStorage.setItem(KEY, JSON.stringify({
+      f: state.f, blocked: state.blocked, kg: state.kg, hist: state.hist, weights: state.weights,
+      sess: state.sess, screen: state.screen,
+      ready: state.screen !== 'intake' && state.screen !== 'consent',
+      consented: state.screen !== 'consent'
+    }));
+  } catch (e) {}
+}
+
+function setState(patch, opts) {
+  Object.assign(state, patch);
+  if (!opts || opts.save !== false) persist();
+  render();
+}
+
+/* ------------------------------------------------------------------ *
+ *  Tiny render helpers: HTML strings + a click/change handler registry
+ * ------------------------------------------------------------------ */
+let HANDLERS = {};
+let hidCounter = 0;
+function act(fn) { const k = 'a' + (hidCounter++); HANDLERS[k] = fn; return k; }
+
+const root = typeof document !== 'undefined' ? document.getElementById('app') : null;
+
+function bindHandlers() {
+  root.querySelectorAll('[data-click]').forEach((el) => el.addEventListener('click', HANDLERS[el.dataset.click]));
+  root.querySelectorAll('[data-change]').forEach((el) => el.addEventListener('change', (e) => HANDLERS[el.dataset.change](e)));
+  // text/number inputs update state live WITHOUT a full re-render (which would
+  // wipe the other fields' in-progress values and drop focus).
+  root.querySelectorAll('[data-input]').forEach((el) => el.addEventListener('input', (e) => HANDLERS[el.dataset.input](e)));
+}
+
+/* Live-update the intake step-0 BMI card and the Next button in place, so typing
+ * age/height/weight never triggers a full DOM replacement. */
+function intakeLive() {
+  const S = state, f = S.f;
+  const needClear = real(f.cond).some((x) => x !== 'thyroid' && x !== 'ed') || real(f.area).length > 0;
+  const show = (k) => k === 'when' ? real(f.area).length > 0 : k === 'clear' ? needClear : true;
+  const keys = STEPS[S.step][1].filter(show);
+  const bmi = bmiOf(f), a = num(f.age);
+  const okNow = keys.every((k) => Q[k][3] ? f[k].length : f[k]) && (S.step > 0 || (bmi && a >= 10 && a <= 100));
+  const numEl = document.getElementById('gc-bmi-num');
+  if (numEl) numEl.textContent = bmi ? bmi.toFixed(1) : '–';
+  const bandEl = document.getElementById('gc-bmi-band');
+  if (bandEl) bandEl.textContent = !bmi ? 'Your BMI shows here' : bmi < 18.5 ? 'Underweight' : bmi < 23 ? 'Healthy range' : bmi < 25 ? 'Overweight' : 'Obesity range';
+  const next = document.getElementById('gc-next');
+  if (next) next.disabled = !okNow;
+  const hint = document.getElementById('gc-hint');
+  if (hint) hint.textContent = okNow ? (S.step === 4 ? 'You can change any answer later.' : 'Saved only in this browser.') : (S.step === 0 ? 'Fill in age, height, weight and sex to go on.' : 'Answer each question to go on. “None” counts.');
+}
+
+function render() {
+  HANDLERS = {}; hidCounter = 0;
+  const S = state;
+  let html = '';
+  if (S.screen === 'consent') html = viewConsent();
+  else if (S.screen === 'intake') html = viewIntake();
+  else if (S.screen === 'hold') html = viewHold();
+  else if (S.screen === 'app') html = viewApp();
+  else if (S.screen === 'sess') html = viewSession();
+  else if (S.screen === 'done') html = viewDone();
+  root.innerHTML = html;
+  bindHandlers();
+}
+
+/* ------------------------------------------------------------------ *
+ *  Screen: Consent / not-medical-advice (PRD ONB-1)
+ * ------------------------------------------------------------------ */
+function viewConsent() {
+  const go = act(() => setState({ screen: 'intake', step: 0 }));
+  return `
+  <div class="scroll" style="padding:32px 20px 20px; display:flex; flex-direction:column; gap:20px">
+    <div class="col" style="gap:8px">
+      <p class="muted">Personal Gym Coach</p>
+      <h1 style="font-size:40px">Before we start</h1>
+    </div>
+    <div class="card col" style="gap:10px">
+      <h2 style="font-size:22px">This is not medical advice</h2>
+      <p>This app builds a gym plan around your answers and leaves out exercises that may not suit you. It can’t diagnose or treat anything. If a question needs a doctor, it will tell you and won’t show a plan until you’ve been checked.</p>
+      <p style="font-weight:600">Chest pain, fainting or severe breathlessness right now is an emergency. In India, call 112.</p>
+    </div>
+    <div class="card col" style="gap:10px">
+      <h2 style="font-size:22px">What we collect and where it stays</h2>
+      <p>We ask about your body, health history, how you eat, your goal and your time — only what changes your plan.</p>
+      <p>Your answers and progress stay in this browser on this device. They are not sent to a server. If you clear the browser, they go too.</p>
+    </div>
+    <p class="muted" style="font-size:14px">The exercise rules in this prototype have not yet been reviewed by a clinician.</p>
+  </div>
+  <div style="padding:12px 20px 20px; background:#FFFFFF; display:flex; flex-direction:column; gap:10px">
+    <button class="main" type="button" data-click="${go}" style="width:100%">I understand — start</button>
+  </div>`;
+}
+
+/* ------------------------------------------------------------------ *
+ *  Screen: Intake (five steps)
+ * ------------------------------------------------------------------ */
+function viewIntake() {
+  const S = state, f = S.f;
+  // Always merge into the *current* state.f — step-0 inputs mutate it in place
+  // without a re-render, so the render-time `f` closure can be stale.
+  const set = (k, v) => setState({ f: { ...state.f, [k]: v } });
+  const needClear = real(f.cond).some((x) => x !== 'thyroid' && x !== 'ed') || real(f.area).length > 0;
+  const show = (k) => k === 'when' ? real(f.area).length > 0 : k === 'clear' ? needClear : true;
+  const keys = STEPS[S.step][1].filter(show);
+  const bmi = bmiOf(f), a = num(f.age);
+  const okNow = keys.every((k) => Q[k][3] ? f[k].length : f[k]) && (S.step > 0 || (bmi && a >= 10 && a <= 100));
+
+  const stepPlates = plates(5, S.step + 1, true);
+  const platesHtml = stepPlates.map((p) => `<div style="box-sizing:border-box; width:18px; height:${p.h}px; margin-left:3px; border-radius:4px; background:${p.bg}; border:1.5px solid ${p.bd}"></div>`).join('');
+
+  // Step 0: age / height / weight fields + BMI
+  let s0 = '';
+  if (S.step === 0) {
+    // Mutate state in place and live-update BMI + Next, with no full re-render.
+    const live = (k) => act((e) => { state.f = { ...state.f, [k]: e.target.value }; persist(); intakeLive(); });
+    const setAge = live('age'), setH = live('h'), setW = live('w');
+    const band = !bmi ? 'Your BMI shows here' : bmi < 18.5 ? 'Underweight' : bmi < 23 ? 'Healthy range' : bmi < 25 ? 'Overweight' : 'Obesity range';
+    // SAF-6: hide BMI entirely when an eating disorder is recorded (e.g. on edit).
+    const hideBmi = has(f.cond, 'ed');
+    const bmiCard = hideBmi ? '' : `
+      <div class="card" style="display:flex; align-items:center; gap:16px">
+        <div id="gc-bmi-num" style="font-family:'Barlow Condensed',sans-serif; font-weight:700; font-size:48px; line-height:1; min-width:88px">${bmi ? bmi.toFixed(1) : '–'}</div>
+        <div class="col" style="gap:2px"><p id="gc-bmi-band" style="font-weight:700">${band}</p><p class="muted" style="font-size:14px">BMI, using the Indian cut-offs of 23 and 25. It can’t tell muscle from fat.</p></div>
+      </div>`;
+    s0 = `
+      <div style="display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:12px">
+        <label class="col" style="gap:6px; font-weight:600; font-size:15px">Age<input class="field" type="number" inputmode="numeric" placeholder="years" value="${esc(f.age)}" data-input="${setAge}"></label>
+        <label class="col" style="gap:6px; font-weight:600; font-size:15px">Height, cm<input class="field" type="number" inputmode="decimal" placeholder="cm" value="${esc(f.h)}" data-input="${setH}"></label>
+        <label class="col" style="gap:6px; font-weight:600; font-size:15px">Weight, kg<input class="field" type="number" inputmode="decimal" placeholder="kg" value="${esc(f.w)}" data-input="${setW}"></label>
+      </div>${bmiCard}`;
+  }
+
+  // Question groups
+  const groupsHtml = keys.map((k) => {
+    const multi = Q[k][3];
+    const opts = Q[k][2].map(([v, label]) => {
+      const on = multi ? has(f[k], v) : f[k] === v;
+      const pick = act(() => {
+        const cur = state.f[k];
+        const isOn = multi ? has(cur, v) : cur === v;
+        set(k, !multi ? v : v === 'none' ? (isOn ? [] : ['none']) : isOn ? cur.filter((x) => x !== v) : real(cur).concat(v));
+      });
+      const bg = on ? '#1553C7' : '#FFFFFF', fg = on ? '#FFFFFF' : '#14181C', bd = on ? '#1553C7' : '#9AA3AD';
+      return `<button class="chip" type="button" aria-pressed="${on}" data-click="${pick}" style="background:${bg}; color:${fg}; border-color:${bd}">${label}</button>`;
+    }).join('');
+    return `
+      <div role="group" aria-label="${esc(Q[k][0])}" class="col" style="gap:10px">
+        <div><p style="font-weight:700; font-size:17px">${Q[k][0]}</p>${Q[k][1] ? `<p class="muted" style="font-size:14px">${Q[k][1]}</p>` : ''}</div>
+        <div style="display:flex; flex-wrap:wrap; gap:8px">${opts}</div>
+      </div>`;
+  }).join('');
+
+  // Step 2 free-text
+  let s2 = '';
+  if (S.step === 2) {
+    const setOther = act((e) => { state.f = { ...state.f, other: e.target.value }; persist(); });
+    s2 = `
+      <label class="col" style="gap:6px; font-weight:700; font-size:17px">Anything else?<span class="muted" style="font-weight:400; font-size:14px">Medicines, implants, other surgeries. The coach can’t interpret this, so it shows it back to you to raise with your doctor or trainer.</span>
+      <textarea rows="3" data-input="${setOther}" style="width:100%; padding:12px 14px; border:1.5px solid #9AA3AD; border-radius:8px; background:#FFFFFF; font-size:16px">${esc(f.other)}</textarea></label>`;
+  }
+
+  const stepHint = okNow ? (S.step === 4 ? 'You can change any answer later.' : 'Saved only in this browser.') : (S.step === 0 ? 'Fill in age, height, weight and sex to go on.' : 'Answer each question to go on. “None” counts.');
+  const next = act(() => S.step < 4 ? setState({ step: S.step + 1 }) : setState({ screen: holdsFor(state.f).length ? 'hold' : 'app', tab: 'today', day: todayIdx() }));
+  const back = act(() => setState({ step: S.step - 1 }, { save: false }));
+  const backBtn = S.step > 0 ? `<button class="side" type="button" data-click="${back}" style="width:96px">Back</button>` : '';
+
+  return `
+  <div style="background:#14181C; color:#FFFFFF; padding:20px 20px 18px; display:flex; flex-direction:column; gap:14px">
+    <div style="display:flex; align-items:center; height:60px" role="img" aria-label="Step ${S.step + 1} of 5">
+      <div style="width:34px; height:8px; background:#8B949E"></div>
+      <div style="width:10px; height:26px; background:#C9CFD6; border-radius:2px"></div>
+      ${platesHtml}
+      <div style="flex:1; height:8px; margin-left:3px; background:#8B949E; border-radius:0 4px 4px 0"></div>
+    </div>
+    <div class="col" style="gap:4px">
+      <p style="font-size:14px; color:#C9CFD6">Step ${S.step + 1} of 5</p>
+      <h1 style="font-size:34px">${STEPS[S.step][0]}</h1>
+    </div>
+  </div>
+  <div class="scroll" style="padding:20px; display:flex; flex-direction:column; gap:22px">
+    ${s0}${groupsHtml}${s2}
+  </div>
+  <div style="padding:12px 20px 20px; background:#FFFFFF; display:flex; flex-direction:column; gap:10px">
+    <p id="gc-hint" class="muted" style="font-size:14px">${stepHint}</p>
+    <div style="display:flex; gap:10px">
+      ${backBtn}
+      <button id="gc-next" class="main" type="button" data-click="${next}" ${okNow ? '' : 'disabled'} style="flex:1">${S.step === 4 ? 'Build my plan' : 'Next'}</button>
+    </div>
+  </div>`;
+}
+
+/* ------------------------------------------------------------------ *
+ *  Screen: Safety hold (see a doctor first)
+ * ------------------------------------------------------------------ */
+function viewHold() {
+  const f = state.f;
+  const holds = holdsFor(f).map((t) => `<div class="card">${esc(t)}</div>`).join('');
+  const edit = act(() => setState({ screen: 'intake', step: 0 }, { save: false }));
+  return `
+  <div class="scroll" style="padding:28px 20px 20px; display:flex; flex-direction:column; gap:20px">
+    <h1 style="font-size:38px">See a doctor before your first session</h1>
+    <div class="col" style="gap:10px">${holds}</div>
+    <div class="col" style="gap:8px">
+      <h2 style="font-size:24px">Ask them</h2>
+      <ul style="margin:0; padding-left:20px; display:flex; flex-direction:column; gap:6px">
+        <li>Can I do moderate strength training and cardio?</li>
+        <li>Which movements or weights should I avoid, and until when?</li>
+        <li>Do any of my medicines change how I should exercise?</li>
+        <li>Which warning signs mean I should stop?</li>
+      </ul>
+    </div>
+    <p style="font-weight:600">Chest pain, fainting or severe breathlessness right now is an emergency. In India, call 112.</p>
+    <p class="muted" style="font-size:14px">Once you have been checked, update your answers and your plan will open.</p>
+  </div>
+  <div style="padding:12px 20px 20px; background:#FFFFFF"><button class="main" type="button" data-click="${edit}" style="width:100%">Update my answers</button></div>`;
+}
+
+/* ------------------------------------------------------------------ *
+ *  Screen: App shell (Today / Week / Food / Progress)
+ * ------------------------------------------------------------------ */
+function viewApp() {
+  const S = state, f = S.f;
+  const P = build(f, S.blocked);
+  const today = todayIdx();
+  let body = '';
+  if (S.tab === 'today') body = tabToday(P, today);
+  else if (S.tab === 'week') body = tabWeek(P, today);
+  else if (S.tab === 'food') body = tabFood(P);
+  else if (S.tab === 'me') body = tabProgress(P, f);
+
+  const tabs = [['Today', 'today'], ['Week', 'week'], ['Food', 'food'], ['Progress', 'me']].map(([label, k]) => {
+    const cur = S.tab === k;
+    const go = act(() => setState({ tab: k, sure: false, ...(k === 'today' ? { day: today } : {}) }, { save: false }));
+    return `<button type="button" aria-current="${cur ? 'page' : 'false'}" data-click="${go}" style="background:none; min-height:60px; font-weight:700; font-size:15px; color:${cur ? '#1553C7' : '#4A535D'}; border-top:4px solid ${cur ? '#1553C7' : 'transparent'}">${label}</button>`;
+  }).join('');
+
+  return `
+  <div class="scroll col">${body}</div>
+  <nav aria-label="Main" style="display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); background:#FFFFFF; border-top:1px solid #C9CFD6">${tabs}</nav>`;
+}
+
+function sub(x) { return x.train ? 'About ' + x.mins + ' minutes, ' + x.items.length + ' parts' : x.sub; }
+function dose(it) { return it.sets > 1 ? it.sets + ' × ' + it.reps : it.reps; }
+
+function tabToday(P, today) {
+  const S = state, d = P.week[S.day];
+  const full = (S.day === today ? 'Today, ' : '') + FULL[S.day];
+  const startSession = act(() => setState({ screen: 'sess', sess: { day: S.day, name: d.name, items: d.items, i: 0, set: 0, rest: 0, hurt: false, msg: '' } }));
+
+  let head = `
+    <div style="background:#14181C; color:#FFFFFF; padding:22px 20px; display:flex; flex-direction:column; gap:14px">
+      <div class="col" style="gap:4px"><p style="color:#C9CFD6">${full}</p><h1 style="font-size:42px">${d.name}</h1><p style="color:#C9CFD6">${sub(d)}</p></div>
+      ${d.train ? `<button type="button" data-click="${startSession}" style="background:#F2B705; color:#14181C; border-radius:8px; font-weight:700; font-size:17px; min-height:54px">Start session</button>` : ''}
+    </div>`;
+
+  let listOrRest = '';
+  if (d.train) {
+    const items = d.items.map((it, i) => `<li style="display:flex; justify-content:space-between; gap:12px; padding:13px 0; border-top:${i ? '1px solid #DDE1E6' : '0'}"><span style="font-weight:600">${it.name}</span><span class="muted" style="white-space:nowrap">${dose(it)}</span></li>`).join('');
+    listOrRest = `<ol style="list-style:none; margin:0; padding:0 16px; background:#FFFFFF; border-radius:10px">${items}</ol>`;
+  } else {
+    listOrRest = `<div class="card">Muscle is built between sessions. An easy walk of 20 to 30 minutes is plenty today, and sleep matters more than an extra workout.</div>`;
+  }
+
+  const swaps = P.swaps.length ? `
+    <div class="col" style="gap:10px">
+      <h2 style="font-size:26px">What I changed for you</h2>
+      ${P.swaps.map((w) => `<div class="card col" style="gap:4px"><p style="font-weight:700">${w.use}</p><p class="muted" style="font-size:15px">${w.why}</p></div>`).join('')}
+    </div>` : '';
+
+  const notes = `
+    <div class="col" style="gap:10px">
+      <h2 style="font-size:26px">Keep in mind</h2>
+      <ul style="margin:0; padding-left:20px; display:flex; flex-direction:column; gap:8px">${P.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>
+    </div>`;
+
+  return head + `<div style="padding:20px; display:flex; flex-direction:column; gap:22px">${listOrRest}${swaps}${notes}</div>`;
+}
+
+function tabWeek(P, today) {
+  const S = state, f = S.f;
+  const goalText = { lose: 'lose weight', gain: 'gain muscle', strong: 'get stronger', fit: 'get fitter' }[P.goal];
+  const weekSub = f.days + ' days, up to ' + f.min + ' minutes each. Goal: ' + goalText + '.';
+  const rows = P.week.map((x) => {
+    const open = act(() => setState({ day: x.i, tab: 'today' }, { save: false }));
+    const bg = x.i === today ? '#FFF3C4' : '#FFFFFF';
+    return `<button type="button" data-click="${open}" style="display:flex; align-items:center; gap:14px; text-align:left; background:${bg}; border-radius:10px; padding:12px 16px; min-height:64px">
+      <span style="font-family:'Barlow Condensed',sans-serif; font-weight:700; font-size:22px; width:42px">${DOW[x.i]}</span>
+      <span style="width:10px; height:38px; border-radius:3px; background:${x.plate}"></span>
+      <span style="flex:1; display:flex; flex-direction:column"><span style="font-weight:700">${x.name}</span><span class="muted" style="font-size:14px">${sub(x)}</span></span>
+    </button>`;
+  }).join('');
+  return `
+  <div style="padding:24px 20px; display:flex; flex-direction:column; gap:16px">
+    <div class="col" style="gap:6px"><h1 style="font-size:38px">Your week</h1><p class="muted">${weekSub}</p></div>
+    ${rows}
+    <p class="muted" style="font-size:15px">Tap a day to see it. If you miss one, pick up where you left off and skip the double session.</p>
+  </div>`;
+}
+
+function tabFood(P) {
+  const F = foodFor(state.f, P);
+  const nums = F.nums ? `
+    <div style="display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:12px">
+      <div class="card"><p class="muted" style="font-size:14px">Protein a day</p><p style="font-family:'Barlow Condensed',sans-serif; font-weight:700; font-size:34px; line-height:1.1">${F.protein}</p></div>
+      <div class="card"><p class="muted" style="font-size:14px">Energy a day, kcal</p><p style="font-family:'Barlow Condensed',sans-serif; font-weight:700; font-size:34px; line-height:1.1">${F.kcal}</p></div>
+    </div>` : '';
+  const srcChips = F.src.map((x) => `<span style="background:#FFFFFF; border-radius:8px; padding:8px 12px; font-weight:600">${x}</span>`).join('');
+  const tips = F.tips.map((x) => `<li>${esc(x)}</li>`).join('');
+  return `
+  <div style="padding:24px 20px; display:flex; flex-direction:column; gap:20px">
+    <h1 style="font-size:38px">Eating for this plan</h1>
+    ${nums}
+    <p>${esc(F.msg)}</p>
+    <div class="col" style="gap:10px"><h2 style="font-size:26px">Build meals around</h2><div style="display:flex; flex-wrap:wrap; gap:8px">${srcChips}</div></div>
+    <div class="col" style="gap:10px"><h2 style="font-size:26px">Change first</h2><ul style="margin:0; padding-left:20px; display:flex; flex-direction:column; gap:8px">${tips}</ul></div>
+  </div>`;
+}
+
+function tabProgress(P, f) {
+  const S = state;
+  const dt = (t) => new Date(t).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+  const mon = new Date(); mon.setHours(0, 0, 0, 0); mon.setDate(mon.getDate() - (mon.getDay() + 6) % 7);
+  const wk = S.hist.filter((x) => x.at >= mon.getTime()).length;
+  const wkPlates = plates(num(f.days), wk).map((p) => `<div style="box-sizing:border-box; width:18px; height:${p.h}px; margin-left:3px; border-radius:4px; background:${p.bg}; border:1.5px solid ${p.bd}"></div>`).join('');
+
+  // Weight log (hidden for eating disorder / pregnancy — SAF-6)
+  let weightCard = '';
+  if (!has(f.cond, 'ed') && !has(f.cond, 'preg')) {
+    const setWIn = act((e) => { state.wIn = e.target.value; });
+    const saveW = act(() => { const w = num(state.wIn); if (w >= 30 && w <= 300) setState({ weights: S.weights.concat({ at: Date.now(), w }), f: { ...f, w: String(w) }, wIn: '' }); });
+    const rows = S.weights.slice(-6).reverse().map((x) => `<p style="display:flex; justify-content:space-between"><span class="muted">${dt(x.at)}</span><span style="font-weight:600">${x.w} kg, BMI ${bmiOf({ h: f.h, w: x.w }).toFixed(1)}</span></p>`).join('');
+    weightCard = `
+      <div class="card col" style="gap:12px">
+        <label class="col" style="gap:6px; font-weight:700">Log today’s weight, kg<span style="display:flex; gap:10px"><input class="field" type="number" inputmode="decimal" value="${esc(S.wIn)}" data-input="${setWIn}" style="flex:1; min-width:0"><button class="side" type="button" data-click="${saveW}">Save</button></span></label>
+        ${rows}
+      </div>`;
+  }
+
+  // Finished sessions
+  const hist = S.hist.slice(-8).reverse().map((x) => `<p style="display:flex; justify-content:space-between; gap:12px"><span style="font-weight:600">${esc(x.n)}</span><span class="muted">${dt(x.at)}</span></p>`).join('');
+  const histBlock = `
+    <div class="col" style="gap:10px"><h2 style="font-size:26px">Finished sessions</h2>
+    ${S.hist.length ? hist : '<p class="muted">None yet. Finish a session and it shows up here.</p>'}</div>`;
+
+  // SES-4: restore exercises blocked by "This hurts".
+  let blockedBlock = '';
+  if (S.blocked.length) {
+    const rows = S.blocked.map((id) => {
+      const restore = act(() => setState({ blocked: S.blocked.filter((b) => b !== id) }));
+      return `<div style="display:flex; justify-content:space-between; align-items:center; gap:12px"><span style="font-weight:600">${EX[id] ? EX[id][0] : id}</span><button class="side" type="button" data-click="${restore}">Restore</button></div>`;
+    }).join('');
+    blockedBlock = `
+      <div class="col" style="gap:10px"><h2 style="font-size:26px">Set aside after “This hurts”</h2>
+      <p class="muted" style="font-size:14px">These stay out of your plan until you bring them back.</p>${rows}</div>`;
+  }
+
+  const editAnswers = act(() => setState({ screen: 'intake', step: 0 }, { save: false }));
+  const wipe = act(() => {
+    if (!S.sure) return setState({ sure: true }, { save: false });
+    try { localStorage.removeItem(KEY); } catch (e) {}
+    setState({ f: { ...EMPTY }, hist: [], weights: [], kg: {}, blocked: [], sure: false, screen: 'consent', step: 0 });
+  });
+
+  return `
+  <div style="padding:24px 20px; display:flex; flex-direction:column; gap:20px">
+    <h1 style="font-size:38px">Your progress</h1>
+    <div class="card col" style="gap:10px">
+      <p style="font-weight:700">${wk} of ${f.days} sessions done this week</p>
+      <div style="display:flex; align-items:center; height:60px" aria-hidden="true"><div style="width:34px; height:8px; background:#8B949E"></div><div style="width:10px; height:26px; background:#6B747E; border-radius:2px"></div>${wkPlates}<div style="flex:1; height:8px; margin-left:3px; background:#8B949E; border-radius:0 4px 4px 0"></div></div>
+    </div>
+    ${weightCard}
+    ${histBlock}
+    ${blockedBlock}
+    <div class="col" style="gap:10px">
+      <button class="side" type="button" data-click="${editAnswers}">Change my answers</button>
+      <button class="side" type="button" data-click="${wipe}" style="color:#B01C30">${S.sure ? 'Tap again to delete everything' : 'Delete my data'}</button>
+      <p class="muted" style="font-size:14px">Your answers and progress stay in this browser on this device. If you clear the browser, they go too.</p>
+    </div>
+  </div>`;
+}
+
+/* ------------------------------------------------------------------ *
+ *  Screen: Guided session
+ * ------------------------------------------------------------------ */
+function sessionAlt(it, blk) {
+  const f = state.f;
+  const bad = real(f.area).concat(
+    has(f.cond, 'bp') || has(f.cond, 'heart') || has(f.area, 'chestop') ? 'bp' : [],
+    has(f.cond, 'disc') ? 'back' : [],
+    has(f.cond, 'preg') ? 'preg' : [],
+    has(f.cond, 'osteo') ? 'osteo' : []
+  );
+  const ls = Object.keys(EX).filter((id) => EX[id][1] === it.slot && EX[id][2] === 1 && !has(blk, id) && !EX[id][3].split(' ').some((t) => t && has(bad, t)));
+  const at = ls.indexOf(it.id), o = ls.filter((id) => id !== it.id);
+  return o.length ? (at >= 0 ? ls[(at + 1) % ls.length] : o[0]) : null;
+}
+
+function viewSession() {
+  const S = state, s = S.sess;
+  if (!s) { setState({ screen: 'app', sess: null }, { save: false }); return ''; }
+  const it = s.items[s.i], E = EX[it.id], po = PO[E ? E[4] : it.id];
+  const n = s.items[s.i + 1], last = s.set + 1 >= it.sets, kg = S.kg[it.id];
+
+  const up = (p) => setState({ sess: { ...s, ...p } });
+  const go = (p) => s.i + 1 < s.items.length ? up({ i: s.i + 1, set: 0, rest: 0, hurt: false, msg: '', ...p }) : setState({ screen: 'done' });
+  const quit = act(() => setState({ screen: 'app', sess: null }));
+
+  const solid = po && po[1];
+  const setLabel = it.sets > 1 ? s.set + ' of ' + it.sets + ' sets done' : 'One block';
+  const doseText = it.sets > 1 ? it.sets + ' sets of ' + it.reps + (it.reps.indexOf('sec') < 0 ? ' reps' : '') : it.reps;
+  const pos = s.name + ', part ' + (s.i + 1) + ' of ' + s.items.length;
+  const setPlates = plates(it.sets, s.set, true).map((p) => `<div style="box-sizing:border-box; width:18px; height:${p.h}px; margin-left:3px; border-radius:4px; background:${p.bg}; border:1.5px solid ${p.bd}"></div>`).join('');
+
+  const header = `
+    <div style="background:#14181C; color:#FFFFFF; padding:12px 20px 16px; display:flex; flex-direction:column; gap:6px">
+      <div style="display:flex; justify-content:space-between; align-items:center"><p style="color:#C9CFD6; font-size:15px">${pos}</p><button type="button" data-click="${quit}" style="background:none; color:#FFFFFF; font-weight:600; text-decoration:underline; padding:0 4px">Leave</button></div>
+      <h1 style="font-size:34px">${it.name}</h1>
+      <p style="font-size:18px; color:#F2B705; font-weight:600">${doseText}</p>
+      <div style="display:flex; align-items:center; height:60px" role="img" aria-label="${setLabel}"><div style="width:34px; height:8px; background:#8B949E"></div><div style="width:10px; height:26px; background:#C9CFD6; border-radius:2px"></div>${setPlates}<div style="width:60px; height:8px; margin-left:3px; background:#8B949E; border-radius:0 4px 4px 0"></div><p style="margin-left:14px; font-weight:600">${setLabel}</p></div>
+    </div>`;
+
+  // "This hurts" panel
+  if (s.hurt) {
+    const hurtSwap = act(() => {
+      const blk = S.blocked.concat(it.id), id = sessionAlt(it, blk);
+      setState({ blocked: blk, sess: { ...s } }, { save: true });
+      if (id) up2(id, { hurt: false, rest: 0, msg: 'Go light on this one. If it hurts too, stop there for today.' });
+      else go({ msg: 'There was no safe swap, so I moved you on.' });
+    });
+    // helper to replace exercise in-place (closure over current s/it)
+    function up2(id, extra) {
+      const items = s.items.slice();
+      items[s.i] = { ...it, id, name: EX[id][0], reps: id === 'plk' ? '15–30 sec' : (it.reps.indexOf('sec') >= 0 ? '10–12' : it.reps) };
+      setState({ sess: { ...state.sess, items, ...extra } });
+    }
+    const endSession = act(() => setState({ screen: 'app', sess: null }));
+    return header + `
+      <div class="scroll" style="padding:16px 20px; display:flex; flex-direction:column; gap:16px">
+        <div class="card col" style="gap:12px">
+          <h2 style="font-size:28px">Stop this exercise</h2>
+          <p>Put the weight down. I’ll keep it out of your plan from now on.</p>
+          <p style="font-weight:600">Chest pain, dizziness, or pain spreading to your arm or jaw: end the session, tell someone near you and call 112.</p>
+          <p>Sharp joint pain, swelling or numbness: end the session and get it looked at.</p>
+          <button class="main" type="button" data-click="${hurtSwap}">It’s mild. Give me another exercise</button>
+          <button class="side" type="button" data-click="${endSession}">End the session</button>
+        </div>
+      </div>`;
+  }
+
+  // Normal exercise view
+  const cues = E ? E[6]
+    : it.id === 'warm' ? ['Walk or cycle easily until you feel warm.', 'Ten slow arm circles, leg swings and hip circles each way.', 'Do one light set of your first exercise.']
+    : it.id === 'cool' ? ['Walk slowly until your breathing settles.', 'Hold a gentle stretch for calves, thighs, hips and chest, 20 seconds each.', 'Drink some water before you leave.']
+    : ['Set a pace where you can talk but not sing.', it.id === 'bike' ? 'Seat height: your knee stays slightly bent at the bottom.' : 'Use a gentle incline and keep your hands off the rails if steady.', 'Slow down over the last two minutes.'];
+
+  // figure
+  let figure = '';
+  if (po) {
+    const ghost = po[0] ? body(po[0]) : '';
+    const solidPath = body(solid);
+    const gear = po[2] || '';
+    const wt = po[3] ? c(solid.w[0], solid.w[1], 8) + (solid.w2 ? c(solid.w2[0], solid.w2[1], 8) : '') : '';
+    const legend = po[0] ? 'Pale is the start, dark is the finish' : 'Hold or keep this position';
+    figure = `
+      <div class="card" style="padding:8px 12px"><svg viewBox="10 -18 180 150" role="img" aria-label="${esc(it.name)}: body position at the end of the movement" style="display:block; width:100%; height:190px">
+        <path d="M14 128H186" stroke="#C9CFD6" stroke-width="2" fill="none"></path>
+        <path d="${gear}" stroke="#6B747E" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round"></path>
+        <path d="${ghost}" stroke="#A9C3F2" stroke-width="7" fill="none" stroke-linecap="round" stroke-linejoin="round"></path>
+        <path d="${solidPath}" stroke="#1553C7" stroke-width="7" fill="none" stroke-linecap="round" stroke-linejoin="round"></path>
+        <path d="${wt}" fill="#D7263D"></path></svg>
+        <p class="muted" style="font-size:14px; text-align:center">${legend}</p></div>`;
+  }
+
+  // swap / hurt buttons (only for real exercises)
+  let actionBtns = '';
+  if (E) {
+    const swap = act(() => {
+      const id = sessionAlt(it, S.blocked);
+      if (id) {
+        const items = s.items.slice();
+        items[s.i] = { ...it, id, name: EX[id][0], reps: id === 'plk' ? '15–30 sec' : (it.reps.indexOf('sec') >= 0 ? '10–12' : it.reps) };
+        up({ items, rest: 0, msg: 'Swapped from ' + it.name.toLowerCase() + '. It works the same muscles.' });
+      } else up({ msg: 'Nothing else safe fits here. Do the next exercise first or ask to share the machine.' });
+    });
+    const hurt = act(() => up({ hurt: true, rest: 0 }));
+    actionBtns = `<div style="display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:10px"><button class="side" type="button" data-click="${swap}">Machine is taken</button><button class="side" type="button" data-click="${hurt}" style="color:#B01C30">This hurts</button></div>`;
+  }
+
+  const cuesHtml = `<ol style="margin:0; padding-left:22px; display:flex; flex-direction:column; gap:6px">${cues.map((ct) => `<li>${ct}</li>`).join('')}</ol>`;
+
+  // weight control (only for weighted exercises: real EX that isn't bodyweight)
+  let loadCard = '';
+  if (E && !E[5]) {
+    const step = stepFor(it.id);
+    const kgUp = act(() => setState({ kg: { ...S.kg, [it.id]: Math.max(0, (kg || 0) + step) } }));
+    const kgDown = act(() => setState({ kg: { ...S.kg, [it.id]: Math.max(0, (kg || 0) - step) } }));
+    loadCard = `
+      <div class="card col" style="gap:10px">
+        <div style="display:flex; align-items:center; gap:10px">
+          <p style="flex:1; font-weight:700">Weight used</p>
+          <button class="side" type="button" aria-label="Less weight" data-click="${kgDown}" style="width:48px; font-size:22px">−</button>
+          <p style="min-width:74px; text-align:center; font-weight:700; font-size:20px">${kg ? kg + ' kg' : 'Not set'}</p>
+          <button class="side" type="button" aria-label="More weight" data-click="${kgUp}" style="width:48px; font-size:22px">+</button>
+        </div>
+        <p class="muted" style="font-size:14px">${kg ? 'Remembered for next time.' : 'Start light, then add until the last reps feel like work.'}</p>
+      </div>`;
+  }
+
+  const msg = s.msg ? `<p role="status" class="muted" style="font-size:15px">${esc(s.msg)}</p>` : '<p role="status" class="muted" style="font-size:15px"></p>';
+
+  // footer: rest timer + primary button
+  const resting = s.rest > 0;
+  const clock = Math.floor(s.rest / 60) + ':' + String(s.rest % 60).padStart(2, '0');
+  const btnLabel = resting ? 'Skip rest' : it.sets > 1 ? (last ? 'Last set done' : 'Set ' + (s.set + 1) + ' done') : n ? 'Done. Next: ' + n.name : 'Finish session';
+  const doSet = act(() => {
+    const cur = state.sess;
+    if (cur.rest > 0) return up({ rest: 0 });
+    if (last) return go(it.rest ? { rest: it.rest, until: Date.now() + it.rest * 1000 } : {});
+    up({ set: cur.set + 1, rest: it.rest, until: Date.now() + it.rest * 1000, msg: '' });
+  });
+  const footer = `
+    <div style="padding:12px 20px 20px; background:#FFFFFF; display:flex; gap:12px; align-items:center">
+      ${resting ? `<p style="font-family:'Barlow Condensed',sans-serif; font-weight:700; font-size:38px; line-height:1; min-width:78px">${clock}</p>` : ''}
+      <button class="main" type="button" data-click="${doSet}" style="flex:1">${btnLabel}</button>
+    </div>`;
+
+  return header + `
+    <div class="scroll" style="padding:16px 20px; display:flex; flex-direction:column; gap:16px">
+      ${figure}${actionBtns}${cuesHtml}${loadCard}${msg}
+    </div>${footer}`;
+}
+
+/* ------------------------------------------------------------------ *
+ *  Screen: Session done (rate it)
+ * ------------------------------------------------------------------ */
+function viewDone() {
+  const S = state;
+  const rate = (v) => {
+    const kg = { ...S.kg };
+    // PRG-2: scale each weight by its own step, not a flat 2.5 kg.
+    S.sess.items.forEach((i) => {
+      if (kg[i.id]) {
+        if (v > 0) kg[i.id] = kg[i.id] + stepFor(i.id);
+        else if (v < 0) kg[i.id] = Math.max(1, Math.floor(kg[i.id] * .9 * 2) / 2);
+      }
+    });
+    setState({ kg, hist: S.hist.concat({ at: Date.now(), n: S.sess.name }), screen: 'app', tab: 'me', sess: null });
+  };
+  const opts = [['Too easy', 'Nudge each weight you logged up a notch', 1], ['About right', 'Keep the same weights', 0], ['Too hard', 'Drop each weight by about 10%', -1]];
+  const buttons = opts.map(([a, b, v]) => {
+    const go = act(() => rate(v));
+    return `<button type="button" data-click="${go}" style="background:#FFFFFF; color:#14181C; border-radius:8px; padding:14px 16px; text-align:left; display:flex; flex-direction:column"><span style="font-weight:700; font-size:18px">${a}</span><span class="muted" style="font-size:15px">${b}</span></button>`;
+  }).join('');
+  return `
+  <div style="flex:1; background:#14181C; color:#FFFFFF; padding:40px 20px 24px; display:flex; flex-direction:column; justify-content:space-between; gap:24px; overflow-y:auto">
+    <div class="col" style="gap:10px"><h1 style="font-size:48px">Session done</h1><p style="font-size:18px; color:#C9CFD6">How did the weights feel? Your answer sets the weights for next time.</p></div>
+    <div class="col" style="gap:12px">${buttons}</div>
+  </div>`;
+}
+
+/* ------------------------------------------------------------------ *
+ *  Rest timer: tick every 500ms while resting (survives reload via `until`)
+ * ------------------------------------------------------------------ */
+if (typeof document !== 'undefined') {
+  setInterval(() => {
+    const s = state.sess;
+    if (state.screen === 'sess' && s && s.rest > 0 && s.until) {
+      const left = Math.max(0, Math.ceil((s.until - Date.now()) / 1000));
+      if (left !== s.rest) setState({ sess: { ...s, rest: left } }, { save: false });
+    }
+  }, 500);
+}
+
+/* ------------------------------------------------------------------ *
+ *  Boot
+ * ------------------------------------------------------------------ */
+if (typeof document !== 'undefined') {
+  load();
+  render();
+}
+
+/* Exposed for the automated test harness (PRD section 7.8 / NFR Testing). */
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    Q, STEPS, EX, EMPTY, build, foodFor, holdsFor, bmiOf, num, has, real,
+    _render: render, _setState: setState, _state: () => state, _getHTML: () => (root ? root.innerHTML : '')
+  };
+}

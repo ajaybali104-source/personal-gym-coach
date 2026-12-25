@@ -1,0 +1,11 @@
+# macOS
+.DS_Store
+
+# Internal product/design sources — not published to the public Pages site
+Personal Gym Coach PRD.docx
+gym-coach-design/
+gym-coach-design*/
+*.docx
+
+# Tooling
+node_modules/

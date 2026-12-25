@@ -1,0 +1,73 @@
+/* Personal Gym Coach — styles
+   Colours: ink #14181C, ground #E9ECEF, blue #1553C7, yellow #F2B705, red #D7263D, green #1E8E4E
+   Fonts: Barlow and Barlow Condensed */
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+a { color: #1553C7; }
+a:hover { color: #0E3D96; }
+
+.gc {
+  height: 100vh;
+  height: 100dvh; /* dynamic viewport: avoids the iOS URL-bar jump */
+  background: #E9ECEF;
+  color: #14181C;
+  font-family: Barlow, system-ui, sans-serif;
+  font-size: 16px;
+  line-height: 1.4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  /* Keep content clear of the notch / home indicator when installed. */
+  box-sizing: border-box;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+/* Phone frame: the design is 390x844; we cap width and fill height. */
+.gc > .frame {
+  width: 100%;
+  max-width: 560px;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: #E9ECEF;
+}
+
+.gc button, .gc input, .gc textarea { font: inherit; color: inherit; box-sizing: border-box; }
+.gc button { cursor: pointer; border: 0; min-height: 44px; }
+.gc button:focus-visible, .gc input:focus-visible, .gc textarea:focus-visible {
+  outline: 3px solid #F2B705; outline-offset: 2px;
+}
+.gc h1, .gc h2, .gc h3 {
+  font-family: 'Barlow Condensed', 'Barlow', sans-serif;
+  font-weight: 700; margin: 0; line-height: 1.05; text-wrap: balance;
+}
+.gc p { margin: 0; }
+.gc div { scrollbar-width: thin; }
+
+.gc .chip {
+  padding: 10px 14px; border-radius: 8px; border: 1.5px solid;
+  font-weight: 600; font-size: 15px; text-align: left;
+}
+.gc .field {
+  width: 100%; height: 52px; padding: 0 14px;
+  border: 1.5px solid #9AA3AD; border-radius: 8px; background: #FFFFFF;
+  font-size: 20px; font-weight: 600;
+}
+.gc .main {
+  background: #1553C7; color: #FFFFFF; border-radius: 8px;
+  font-weight: 700; font-size: 17px; min-height: 54px; padding: 0 20px;
+}
+.gc .main:disabled { background: #C9CFD6; color: #4A535D; cursor: default; }
+.gc .side {
+  background: #FFFFFF; color: #14181C; border: 1.5px solid #9AA3AD;
+  border-radius: 8px; font-weight: 600; font-size: 15px; padding: 0 14px;
+}
+.gc .card { background: #FFFFFF; border-radius: 10px; padding: 16px; }
+
+/* Utility layout classes used across screens */
+.col { display: flex; flex-direction: column; }
+.row { display: flex; }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.muted { color: #4A535D; }
