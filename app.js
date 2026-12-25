@@ -741,9 +741,6 @@ function tabToday(P, today) {
       ${d.train ? `<button type="button" data-click="${startSession}" style="background:#F2B705; color:#14181C; border-radius:8px; font-weight:700; font-size:17px; min-height:54px">Start session</button>` : ''}
     </div>`;
 
-  const openLib = act(() => setState({ tab: 'videos' }, { save: false }));
-  const libBtn = `<button class="side" type="button" data-click="${openLib}">All exercise videos</button>`;
-
   let listOrRest = '';
   if (d.train) {
     const items = d.items.map((it, i) => {
@@ -751,9 +748,9 @@ function tabToday(P, today) {
       const play = `<span style="width:30px; height:30px; flex:none; border-radius:6px; background:#1553C7; display:flex; align-items:center; justify-content:center"><svg width="14" height="14" viewBox="0 0 22 22" aria-hidden="true"><path d="M5 2l14 9-14 9z" fill="#FFFFFF"></path></svg></span>`;
       return `<li style="border-top:${i ? '1px solid #DDE1E6' : '0'}"><button type="button" data-click="${open}" aria-label="${esc(it.name + ', ' + dose(it) + ', watch video')}" style="width:100%; background:none; padding:10px 0; display:flex; align-items:center; gap:12px; text-align:left; min-height:52px">${play}<span style="flex:1; font-weight:600">${it.name}</span><span class="muted" style="white-space:nowrap">${dose(it)}</span></button></li>`;
     }).join('');
-    listOrRest = `<ol style="list-style:none; margin:0; padding:0 16px; background:#FFFFFF; border-radius:10px">${items}</ol>${libBtn}`;
+    listOrRest = `<ol style="list-style:none; margin:0; padding:0 16px; background:#FFFFFF; border-radius:10px">${items}</ol>`;
   } else {
-    listOrRest = `${libBtn}<div class="card">Muscle is built between sessions. An easy walk of 20 to 30 minutes is plenty today, and sleep matters more than an extra workout.</div>`;
+    listOrRest = `<div class="card">Muscle is built between sessions. An easy walk of 20 to 30 minutes is plenty today, and sleep matters more than an extra workout.</div>`;
   }
 
   const swaps = P.swaps.length ? `
