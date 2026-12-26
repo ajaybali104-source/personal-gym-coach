@@ -148,9 +148,37 @@ function holdsFor(f) {
 }
 
 /* ------------------------------------------------------------------ *
- *  Weekly plan builder (ported verbatim — PRD section 7.3 + Appendix A)
+ *  Equipment model (PRD ONB-7). Each exercise needs ALL its listed items;
+ *  [] means bodyweight (always available). `equip` null/undefined = no gym
+ *  profile set yet, so everything is treated as available (prior behaviour).
  * ------------------------------------------------------------------ */
-function build(f, blocked) {
+const EQUIP_GROUPS = [
+  ['Free weights', [['dumbbells', 'Dumbbells'], ['barbell', 'Barbell & plates'], ['rack', 'Squat rack / cage'], ['bench', 'Flat bench']]],
+  ['Machines', [['chestpress', 'Chest press machine'], ['shoulderpress', 'Shoulder press machine'], ['latpulldown', 'Lat pulldown'], ['rowmachine', 'Row machine'], ['legpress', 'Leg press'], ['legcurl', 'Leg curl machine'], ['cable', 'Cable / functional trainer']]],
+  ['Cardio', [['treadmill', 'Treadmill'], ['bike', 'Exercise bike']]],
+  ['Bars & bands', [['pullup', 'Pull-up bar / assist'], ['bands', 'Resistance bands']]]
+];
+const EQUIP_LABEL = {}; EQUIP_GROUPS.forEach(([, items]) => items.forEach(([k, l]) => { EQUIP_LABEL[k] = l; }));
+const ALL_EQUIP = Object.keys(EQUIP_LABEL);
+const EX_EQUIP = {
+  bsq: ['barbell', 'rack'], gob: ['dumbbells'], lpr: ['legpress'], box: ['bench'],
+  rdl: ['barbell'], drd: ['dumbbells'], bri: [], hex: [],
+  bbp: ['barbell', 'bench'], dbp: ['dumbbells', 'bench'], mcp: ['chestpress'], wpu: [],
+  dsp: ['dumbbells'], msp: ['shoulderpress'], lat: ['dumbbells'],
+  pul: ['pullup'], lpd: ['latpulldown'], csr: ['rowmachine'], scr: ['cable'], brw: ['bands'],
+  spl: [], stp: [], lcu: ['legcurl'], clf: [],
+  plk: [], pal: ['cable'], bug: [], brc: [], ppa: ['bands'],
+  bic: ['dumbbells'], tri: ['cable'],
+  warm: [], cool: [], walk: ['treadmill'], bike: ['bike']
+};
+const hasEquip = (equip, id) => { if (!equip) return true; return (EX_EQUIP[id] || []).every((k) => equip.indexOf(k) >= 0); };
+WHY.equip = 'the equipment your gym is missing';
+
+/* ------------------------------------------------------------------ *
+ *  Weekly plan builder (ported verbatim — PRD section 7.3 + Appendix A)
+ *  `equip` (optional) restricts the plan to the gym's available equipment.
+ * ------------------------------------------------------------------ */
+function build(f, blocked, equip) {
   const bmi = bmiOf(f), age = num(f.age), days = num(f.days), min = num(f.min), C = f.cond;
   const caution = has(C, 'bp') || has(C, 'heart') || has(C, 'kidney') || has(C, 'preg') || has(C, 'osteo') || age >= 60 || has(f.area, 'chestop') || (real(f.area).length > 0 && f.when === 'new');
   let goal = f.goal; const noCut = has(C, 'ed') || has(C, 'preg') || (bmi && bmi < 18.5);
@@ -166,14 +194,23 @@ function build(f, blocked) {
   const reps = caution ? '10–12' : { lose: '10–15', gain: '8–12', strong: f.level === 'new' ? '8–10' : '5–8', fit: '10–12' }[goal];
   const warm = caution || has(C, 'asthma') ? (min < 30 ? 5 : min < 45 ? 7 : 10) : (min < 30 ? 4 : 5), cool = min < 30 ? 3 : 5;
   const per = sets * (45 + rest) / 60 + 1;
-  const want = Math.min(Math.round(min * ({ lose: .25, fit: .2, gain: 0, strong: 0 }[goal])), Math.floor(min - warm - cool - 2 * per)), cardio = min < 30 || want < 5 ? 0 : want;
   const easy = has(bad, 'knee') || has(bad, 'hip') || has(bad, 'ankle') || has(C, 'arth') || has(C, 'preg') || bmi >= 30;
-  const cname = easy ? 'Stationary bike' : 'Incline treadmill walk', cid = easy ? 'bike' : 'walk';
+  // Pick a cardio machine the gym actually has (bike preferred for joint-friendly).
+  let cid = easy ? 'bike' : 'walk';
+  if (!hasEquip(equip, cid)) { const alt = cid === 'bike' ? 'walk' : 'bike'; cid = hasEquip(equip, alt) ? alt : null; }
+  const cname = cid === 'bike' ? 'Stationary bike' : cid === 'walk' ? 'Incline treadmill walk' : null;
+  const want = Math.min(Math.round(min * ({ lose: .25, fit: .2, gain: 0, strong: 0 }[goal])), Math.floor(min - warm - cool - 2 * per)), cardio = (min < 30 || want < 5 || !cid) ? 0 : want;
   const slots = {}; Object.keys(EX).forEach((id) => { (slots[EX[id][1]] = slots[EX[id][1]] || []).push(id); });
   const occ = {}, sw = {};
   const pick = (slot) => {
     const lv = (slots[slot] || []).filter((id) => EX[id][2] <= lvl);
-    const why = (id) => has(blocked, id) ? 'pain' : EX[id][3].split(' ').find((t) => t && has(bad, t));
+    const why = (id) => {
+      if (has(blocked, id)) return 'pain';
+      const t = EX[id][3].split(' ').find((x) => x && has(bad, x));
+      if (t) return t;
+      if (!hasEquip(equip, id)) return 'equip';
+      return undefined;
+    };
     const out = lv.filter(why), good = lv.filter((id) => !why(id));
     const n = occ[slot] || 0; occ[slot] = n + 1;
     const strict = good.filter((id) => ['box', 'hex', 'wpu', 'brw', 'brc'].indexOf(id) < 0);
@@ -205,8 +242,12 @@ function build(f, blocked) {
       t = warm + cool + cardio + ids.length * per;
     } else {
       name = 'Cardio and mobility'; const ids = min < 45 ? [] : ['core', 'rear'].map(pick).filter(Boolean);
-      const m = Math.min(40, Math.max(10, Math.round(min - warm - cool - ids.length * per)));
-      items.push(timed(cid, cname, m)); ids.forEach((id) => items.push(item(id))); t = warm + cool + m + ids.length * per;
+      if (cid) {
+        const m = Math.min(40, Math.max(10, Math.round(min - warm - cool - ids.length * per)));
+        items.push(timed(cid, cname, m)); ids.forEach((id) => items.push(item(id))); t = warm + cool + m + ids.length * per;
+      } else {
+        ids.forEach((id) => items.push(item(id))); t = warm + cool + ids.length * per;  // no cardio machine → mobility only
+      }
     }
     items.push(timed('cool', 'Cool-down', cool));
     return { i, train: true, rest: false, name, items, mins: Math.min(min, Math.round(t)), plate: ch === 'L' ? PC[(li - 1) % 4] : '#8B949E' };
@@ -224,6 +265,8 @@ function build(f, blocked) {
   if (has(C, 'osteo')) N.push('Avoid sit-ups, toe touches and loaded twisting.');
   if (has(C, 'preg')) N.push('Stop for bleeding, fluid leaking, contractions, dizziness or calf pain, and call your doctor.');
   if (cap < days && f.level === 'new') N.push('You asked for ' + days + ' days. While you’re starting out, 3 are for lifting and the rest are easier.');
+  if (equip && !cid && (goal === 'lose' || goal === 'fit')) N.push('No cardio machine at your gym, so cardio is left out of the plan. Add a brisk 15–20 minute walk outside after your session.');
+  if (equip) N.push('Built around the equipment you marked at your gym. Open “My gym” from Progress to update it.');
   if (f.other.trim()) N.push('Show this to your trainer or doctor, as it isn’t built into the plan: “' + f.other.trim() + '”');
   return { week, swaps: Object.values(sw).slice(0, 6), notes: N, goal, bmi, noCut };
 }
@@ -268,11 +311,13 @@ const badOf = (f) => {
   if (has(C, 'osteo')) b.push('osteo');
   return b;
 };
-const whyNot = (f, blocked, id) => {
+const whyNot = (f, blocked, id, equip) => {
   if (!EX[id]) return '';
   if (has(blocked, id)) return WHY.pain;
   const b = badOf(f), t = EX[id][3].split(' ').find((x) => x && has(b, x));
-  return t ? WHY[t] : '';
+  if (t) return WHY[t];
+  if (!hasEquip(equip, id)) return WHY.equip;
+  return '';
 };
 const LIB = [
   ['Legs', ['bsq', 'gob', 'lpr', 'box', 'spl', 'stp', 'lcu', 'clf']],
@@ -435,6 +480,13 @@ let state = {
   sess: null,
   demo: null,                   // { list:[ids], i, from }
   sure: false,
+  // --- gym equipment (ONB-7) ---
+  equip: null,                  // null = no gym profile yet; else array of equipment keys
+  gymFrom: 'me',                // tab to return to from the My-gym screen
+  gymDraft: null,               // equipment selection being edited on the gym screen
+  media: [],                    // [{ id, type, thumb }] gym photos/videos (blobs in IndexedDB)
+  aiBusy: false,                // on-device scan running
+  aiMsg: '',                    // scan result summary
   // --- login / device-profile state (no backend) ---
   user: null,                   // mobile number of the signed-in profile
   authStep: 'mobile',           // mobile | pin
@@ -480,8 +532,10 @@ function loadUserData(mobile) {
   const f = { ...EMPTY, ...((v && v.f) || {}) };
   Object.assign(state, {
     f, blocked: (v && v.blocked) || [], kg: (v && v.kg) || {}, hist: (v && v.hist) || [],
-    weights: (v && v.weights) || [], sess: (v && v.sess) || null, step: 0, tab: 'today', day: todayIdx(), sure: false
+    weights: (v && v.weights) || [], sess: (v && v.sess) || null, equip: (v && v.equip) || null,
+    media: [], step: 0, tab: 'today', day: todayIdx(), sure: false
   });
+  loadMedia(mobile);  // async: pull gym photo/video thumbnails from IndexedDB
   if (v && v.ready) {
     if (v.screen === 'sess' && v.sess) state.screen = 'sess';   // SES-5 resume
     else state.screen = holdsFor(f).length ? 'hold' : 'app';
@@ -501,7 +555,7 @@ function persist() {
   try {
     localStorage.setItem(dataKey(), JSON.stringify({
       f: state.f, blocked: state.blocked, kg: state.kg, hist: state.hist, weights: state.weights,
-      sess: state.sess, screen: state.screen,
+      sess: state.sess, equip: state.equip, screen: state.screen === 'gym' ? 'app' : state.screen,
       ready: state.screen !== 'intake' && state.screen !== 'consent' && state.screen !== 'login',
       consented: state.screen !== 'consent' && state.screen !== 'login'
     }));
@@ -520,6 +574,103 @@ function setState(patch, opts) {
   Object.assign(state, patch);
   if (!opts || opts.save !== false) persist();
   render();
+}
+
+/* ------------------------------------------------------------------ *
+ *  Gym media (photos/videos) — stored per profile in IndexedDB.
+ *  localStorage can't hold binary; IndexedDB keeps the blobs on-device.
+ * ------------------------------------------------------------------ */
+const IDB_NAME = 'gym-coach-media', IDB_STORE = 'media';
+function idb() {
+  return new Promise((res, rej) => {
+    if (typeof indexedDB === 'undefined') return rej(new Error('no-idb'));
+    const r = indexedDB.open(IDB_NAME, 1);
+    r.onupgradeneeded = () => { const db = r.result; if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE, { keyPath: 'id' }); };
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+}
+async function idbAdd(rec) { const db = await idb(); return new Promise((res, rej) => { const tx = db.transaction(IDB_STORE, 'readwrite'); tx.objectStore(IDB_STORE).put(rec); tx.oncomplete = res; tx.onerror = () => rej(tx.error); }); }
+async function idbAllForUser(mobile) { const db = await idb(); return new Promise((res) => { const out = []; const tx = db.transaction(IDB_STORE, 'readonly'); const cur = tx.objectStore(IDB_STORE).openCursor(); cur.onsuccess = (e) => { const c = e.target.result; if (c) { if (c.value.user === mobile) out.push(c.value); c.continue(); } else res(out); }; cur.onerror = () => res(out); }); }
+async function idbDel(id) { const db = await idb(); return new Promise((res) => { const tx = db.transaction(IDB_STORE, 'readwrite'); tx.objectStore(IDB_STORE).delete(id); tx.oncomplete = res; tx.onerror = res; }); }
+
+async function loadMedia(mobile) {
+  if (typeof indexedDB === 'undefined') return;
+  try {
+    const recs = await idbAllForUser(mobile);
+    if (state.user !== mobile) return;
+    state.media = recs.sort((a, b) => a.at - b.at).map((r) => ({ id: r.id, type: r.type, thumb: r.thumb }));
+    if (state.screen === 'gym') render();
+  } catch (e) {}
+}
+
+function drawScaled(src, w, h) {
+  const max = 360, scale = Math.min(1, max / Math.max(w || max, h || max));
+  const cw = Math.max(1, Math.round((w || max) * scale)), ch = Math.max(1, Math.round((h || max) * scale));
+  const cv = document.createElement('canvas'); cv.width = cw; cv.height = ch;
+  cv.getContext('2d').drawImage(src, 0, 0, cw, ch);
+  try { return cv.toDataURL('image/jpeg', 0.7); } catch (e) { return ''; }
+}
+function fileToThumb(file) {
+  return new Promise((res) => {
+    const url = URL.createObjectURL(file);
+    if (file.type.startsWith('video')) {
+      const v = document.createElement('video'); v.preload = 'metadata'; v.muted = true; v.playsInline = true;
+      v.onloadeddata = () => { try { v.currentTime = Math.min(1, (v.duration || 2) / 2); } catch (e) { res(''); } };
+      v.onseeked = () => { const t = drawScaled(v, v.videoWidth, v.videoHeight); URL.revokeObjectURL(url); res(t); };
+      v.onerror = () => { URL.revokeObjectURL(url); res(''); };
+      v.src = url;
+    } else {
+      const img = new Image();
+      img.onload = () => { const t = drawScaled(img, img.naturalWidth, img.naturalHeight); URL.revokeObjectURL(url); res(t); };
+      img.onerror = () => { URL.revokeObjectURL(url); res(''); };
+      img.src = url;
+    }
+  });
+}
+async function addFiles(fileList) {
+  const files = Array.from(fileList || []).slice(0, 12);
+  for (const file of files) {
+    const id = 'm' + Date.now().toString(36) + Math.random().toString(16).slice(2, 7);
+    const type = file.type.startsWith('video') ? 'video' : 'image';
+    let thumb = ''; try { thumb = await fileToThumb(file); } catch (e) {}
+    try { await idbAdd({ id, user: state.user, type, blob: file, thumb, at: Date.now() }); state.media.push({ id, type, thumb }); } catch (e) {}
+  }
+  setState({ aiMsg: '' }, { save: false });
+}
+async function deleteMedia(id) {
+  try { await idbDel(id); } catch (e) {}
+  state.media = state.media.filter((m) => m.id !== id);
+  setState({}, { save: false });
+}
+
+/* ---- on-device AI scan (lazy TensorFlow.js MobileNet, best-effort) ---- */
+let AI_MODEL = null;
+function loadScript(src) { return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('load ' + src)); document.head.appendChild(s); }); }
+async function ensureModel() {
+  if (AI_MODEL) return AI_MODEL;
+  if (!window.tf) await loadScript('https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.11.0/dist/tf.min.js');
+  if (!window.mobilenet) await loadScript('https://cdn.jsdelivr.net/npm/@tensorflow-models/mobilenet@2.1.1/dist/mobilenet.min.js');
+  AI_MODEL = await window.mobilenet.load({ version: 2, alpha: 1.0 });
+  return AI_MODEL;
+}
+// MobileNet (ImageNet) reliably knows free weights; machines aren't in its classes.
+const AI_MAP = [['dumbbell', 'dumbbells'], ['barbell', 'barbell'], ['horizontal bar', 'pullup'], ['parallel bars', 'pullup']];
+function loadImg(src) { return new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; }); }
+async function scanGym() {
+  if (!state.media.length) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return setState({ aiMsg: 'The AI scan needs a connection the first time. You can tick equipment by hand below.' }, { save: false });
+  setState({ aiBusy: true, aiMsg: 'Scanning your photos…' }, { save: false });
+  let model;
+  try { model = await ensureModel(); } catch (e) { return setState({ aiBusy: false, aiMsg: 'Couldn’t load the AI scanner (needs a connection). Please tick equipment by hand below.' }, { save: false }); }
+  const found = new Set();
+  for (const m of state.media) {
+    if (!m.thumb) continue;
+    try { const img = await loadImg(m.thumb); const preds = await model.classify(img, 5); preds.forEach((p) => AI_MAP.forEach(([kw, eq]) => { if (p.className.toLowerCase().indexOf(kw) >= 0 && p.probability > 0.12) found.add(eq); })); } catch (e) {}
+  }
+  const draft = new Set(state.gymDraft || state.equip || []);
+  found.forEach((e) => draft.add(e));
+  const names = Array.from(found).map((e) => EQUIP_LABEL[e]).filter(Boolean);
+  setState({ aiBusy: false, gymDraft: Array.from(draft), aiMsg: names.length ? 'AI spotted: ' + names.join(', ') + '. Tick anything it missed (machines aren’t auto-detected).' : 'The AI couldn’t confidently spot equipment. Please tick what your gym has below.' }, { save: false });
 }
 
 /* ------------------------------------------------------------------ *
@@ -570,6 +721,7 @@ function render() {
   else if (S.screen === 'sess') html = viewSession();
   else if (S.screen === 'done') html = viewDone();
   else if (S.screen === 'demo') html = viewDemo();
+  else if (S.screen === 'gym') html = viewGym();
   root.innerHTML = html;
   bindHandlers();
 
@@ -824,7 +976,7 @@ function viewHold() {
  * ------------------------------------------------------------------ */
 function viewApp() {
   const S = state, f = S.f;
-  const P = build(f, S.blocked);
+  const P = build(f, S.blocked, S.equip);
   const today = todayIdx();
   let body = '';
   if (S.tab === 'today') body = tabToday(P, today);
@@ -850,7 +1002,7 @@ function tabVideos() {
   const all = [].concat(...LIB.map((g) => g[1]));
   const groups = LIB.map(([title, ids]) => {
     const items = ids.map((id) => {
-      const w = whyNot(f, S.blocked, id);
+      const w = whyNot(f, S.blocked, id, S.equip);
       const open = act(() => setState({ screen: 'demo', demo: { list: all, i: all.indexOf(id), from: 'videos' } }, { save: false }));
       const note = w ? `<span style="font-size:14px; color:#8A1525">Left out of your plan because of ${w}</span>` : '';
       return `<button type="button" data-click="${open}" style="background:#FFFFFF; border-radius:8px; padding:10px 14px; text-align:left; display:flex; flex-direction:column; justify-content:center; min-height:52px"><span style="font-weight:600">${nameOf(id)}</span>${note}</button>`;
@@ -873,6 +1025,13 @@ function tabToday(P, today) {
       <div class="col" style="gap:4px"><p style="color:#C9CFD6">${full}</p><h1 style="font-size:42px">${d.name}</h1><p style="color:#C9CFD6">${sub(d)}</p></div>
       ${d.train ? `<button type="button" data-click="${startSession}" style="background:#F2B705; color:#14181C; border-radius:8px; font-weight:700; font-size:17px; min-height:54px">Start session</button>` : ''}
     </div>`;
+
+  // Prompt to set up the gym so the plan matches available equipment (ONB-7).
+  let gymBanner = '';
+  if (S.equip === null) {
+    const setup = act(() => openGym());
+    gymBanner = `<button type="button" data-click="${setup}" class="card" style="display:flex; justify-content:space-between; align-items:center; gap:12px; background:#FFF3C4; text-align:left; width:100%"><span class="col" style="gap:2px"><span style="font-weight:700">Set up your gym</span><span class="muted" style="font-size:14px">Add photos and tag equipment so your plan uses only what you have.</span></span><span style="font-weight:700; color:#1553C7">Set up ›</span></button>`;
+  }
 
   let listOrRest = '';
   if (d.train) {
@@ -898,7 +1057,7 @@ function tabToday(P, today) {
       <ul style="margin:0; padding-left:20px; display:flex; flex-direction:column; gap:8px">${P.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>
     </div>`;
 
-  return head + `<div style="padding:20px; display:flex; flex-direction:column; gap:22px">${listOrRest}${swaps}${notes}</div>`;
+  return head + `<div style="padding:20px; display:flex; flex-direction:column; gap:22px">${gymBanner}${listOrRest}${swaps}${notes}</div>`;
 }
 
 function tabWeek(P, today) {
@@ -998,6 +1157,10 @@ function tabProgress(P, f) {
       <div class="col" style="gap:2px"><p class="muted" style="font-size:14px">Signed in as</p><p style="font-weight:700">+91 ${esc(S.user || '')}</p></div>
       <button class="side" type="button" data-click="${signOut}">Log out</button>
     </div>
+    <div class="card" style="display:flex; justify-content:space-between; align-items:center; gap:12px">
+      <div class="col" style="gap:2px"><p style="font-weight:700">My gym</p><p class="muted" style="font-size:14px">${S.equip ? S.equip.length + ' items marked — plan uses only these' : 'Not set — plan assumes all equipment'}</p></div>
+      <button class="side" type="button" data-click="${act(() => openGym())}">Set up</button>
+    </div>
     <div class="card col" style="gap:10px">
       <p style="font-weight:700">${wk} of ${f.days} sessions done this week</p>
       <div style="display:flex; align-items:center; height:60px" aria-hidden="true"><div style="width:34px; height:8px; background:#8B949E"></div><div style="width:10px; height:26px; background:#6B747E; border-radius:2px"></div>${wkPlates}<div style="flex:1; height:8px; margin-left:3px; background:#8B949E; border-radius:0 4px 4px 0"></div></div>
@@ -1024,7 +1187,7 @@ function sessionAlt(it, blk) {
     has(f.cond, 'preg') ? 'preg' : [],
     has(f.cond, 'osteo') ? 'osteo' : []
   );
-  const ls = Object.keys(EX).filter((id) => EX[id][1] === it.slot && EX[id][2] === 1 && !has(blk, id) && !EX[id][3].split(' ').some((t) => t && has(bad, t)));
+  const ls = Object.keys(EX).filter((id) => EX[id][1] === it.slot && EX[id][2] === 1 && !has(blk, id) && !EX[id][3].split(' ').some((t) => t && has(bad, t)) && hasEquip(state.equip, id));
   const at = ls.indexOf(it.id), o = ls.filter((id) => id !== it.id);
   return o.length ? (at >= 0 ? ls[(at + 1) % ls.length] : o[0]) : null;
 }
@@ -1177,7 +1340,7 @@ function viewDone() {
 function viewDemo() {
   const S = state, q = S.demo;
   if (!q) { setState({ screen: 'app' }, { save: false }); return ''; }
-  const id = q.list[q.i], w = whyNot(S.f, S.blocked, id);
+  const id = q.list[q.i], w = whyNot(S.f, S.blocked, id, state.equip);
   const back = act(() => setState({ screen: 'app', tab: q.from || 'today' }, { save: false }));
   const prev = act(() => setState({ demo: { ...q, i: (q.i - 1 + q.list.length) % q.list.length } }, { save: false }));
   const next = act(() => setState({ demo: { ...q, i: (q.i + 1) % q.list.length } }, { save: false }));
@@ -1192,6 +1355,74 @@ function viewDemo() {
     <div id="gc-trainer-slot"></div>
   </div>
   <div style="padding:12px 20px 20px; background:#FFFFFF; display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:10px"><button class="side" type="button" data-click="${prev}">Previous video</button><button class="side" type="button" data-click="${next}">Next video</button></div>`;
+}
+
+/* ------------------------------------------------------------------ *
+ *  Screen: My gym — upload photos/videos, on-device AI assist, tag equipment
+ * ------------------------------------------------------------------ */
+function openGym() { setState({ screen: 'gym', gymFrom: state.tab || 'me', gymDraft: state.equip ? state.equip.slice() : [], aiMsg: '' }, { save: false }); }
+
+function viewGym() {
+  const S = state;
+  const draft = S.gymDraft || [];
+  const back = act(() => setState({ screen: 'app', tab: S.gymFrom || 'me' }, { save: false }));
+
+  // Upload
+  const onFiles = act((e) => { addFiles(e.target.files); e.target.value = ''; });
+  const upload = `
+    <label class="side" style="display:flex; align-items:center; justify-content:center; gap:8px; cursor:pointer; min-height:54px; border-radius:8px">
+      <span style="font-weight:700">+ Add photos or videos</span>
+      <input type="file" accept="image/*,video/*" multiple data-change="${onFiles}" style="display:none">
+    </label>`;
+
+  // Thumbnails
+  let thumbs = '';
+  if (S.media.length) {
+    thumbs = `<div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:8px">` + S.media.map((m) => {
+      const del = act(() => deleteMedia(m.id));
+      const img = m.thumb ? `<img src="${m.thumb}" alt="" style="width:100%; height:92px; object-fit:cover; display:block; border-radius:8px">` : `<div style="width:100%; height:92px; background:#C9CFD6; border-radius:8px"></div>`;
+      const vid = m.type === 'video' ? `<span style="position:absolute; left:50%; top:46px; transform:translate(-50%,-50%); width:26px; height:26px; border-radius:50%; background:rgba(20,24,28,.7); display:flex; align-items:center; justify-content:center"><svg width="12" height="12" viewBox="0 0 22 22"><path d="M5 2l14 9-14 9z" fill="#FFF"></path></svg></span>` : '';
+      return `<div style="position:relative">${img}${vid}<button type="button" aria-label="Remove" data-click="${del}" style="position:absolute; top:4px; right:4px; width:24px; height:24px; min-height:24px; border-radius:50%; background:rgba(20,24,28,.75); color:#FFF; font-weight:700; line-height:1; padding:0">×</button></div>`;
+    }).join('') + `</div>`;
+  }
+
+  // AI scan
+  const scan = act(() => scanGym());
+  const scanBtn = `<button class="main" type="button" data-click="${scan}" ${(!S.media.length || S.aiBusy) ? 'disabled' : ''} style="width:100%">${S.aiBusy ? 'Scanning…' : 'Scan photos with AI'}</button>`;
+  const aiMsg = S.aiMsg ? `<p class="muted" style="font-size:14px">${esc(S.aiMsg)}</p>` : '';
+
+  // Equipment checklist
+  const toggle = (k) => act(() => { const d = new Set(S.gymDraft || []); d.has(k) ? d.delete(k) : d.add(k); setState({ gymDraft: Array.from(d) }, { save: false }); });
+  const groups = EQUIP_GROUPS.map(([title, items]) => {
+    const chips = items.map(([k, label]) => {
+      const on = draft.indexOf(k) >= 0;
+      return `<button class="chip" type="button" aria-pressed="${on}" data-click="${toggle(k)}" style="background:${on ? '#1553C7' : '#FFFFFF'}; color:${on ? '#FFFFFF' : '#14181C'}; border-color:${on ? '#1553C7' : '#9AA3AD'}">${label}</button>`;
+    }).join('');
+    return `<div class="col" style="gap:10px"><p style="font-weight:700; font-size:17px">${title}</p><div style="display:flex; flex-wrap:wrap; gap:8px">${chips}</div></div>`;
+  }).join('');
+
+  const save = act(() => setState({ equip: (S.gymDraft || []).slice(), screen: 'app', tab: 'today' }));
+  const reset = act(() => setState({ equip: null, screen: 'app', tab: 'today' }));
+
+  return `
+  <div style="background:#14181C; color:#FFFFFF; padding:10px 20px 16px; display:flex; flex-direction:column; gap:4px">
+    <button type="button" data-click="${back}" style="background:none; color:#FFFFFF; font-weight:600; text-decoration:underline; padding:0; align-self:flex-start">Back</button>
+    <h1 style="font-size:34px">My gym</h1>
+  </div>
+  <div class="scroll" style="padding:16px 20px 24px; display:flex; flex-direction:column; gap:18px">
+    <p class="muted">Add photos or videos of your gym, let the app spot the gear, then tick anything it misses. Your plan will only use the equipment you have. Photos stay on this device.</p>
+    ${upload}
+    ${thumbs}
+    ${scanBtn}
+    ${aiMsg}
+    <p class="muted" style="font-size:13px">AI auto-detects free weights well; machines aren’t in the on-device model, so tick those yourself.</p>
+    <div class="col" style="gap:16px">${groups}</div>
+    <p class="muted" style="font-size:14px">Ticked ${draft.length} of ${ALL_EQUIP.length}. Leave all unticked to train with bodyweight only.</p>
+  </div>
+  <div style="padding:12px 20px 20px; background:#FFFFFF; display:flex; flex-direction:column; gap:8px">
+    <button class="main" type="button" data-click="${save}" style="width:100%">Save &amp; rebuild my plan</button>
+    <button class="side" type="button" data-click="${reset}" style="width:100%">Use any equipment (clear gym)</button>
+  </div>`;
 }
 
 /* ------------------------------------------------------------------ *
@@ -1226,6 +1457,7 @@ if (typeof document !== 'undefined') {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     Q, STEPS, EX, EMPTY, build, foodFor, holdsFor, bmiOf, num, has, real,
+    EX_EQUIP, ALL_EQUIP, hasEquip,
     _render: render, _setState: setState, _state: () => state, _getHTML: () => (root ? root.innerHTML : '')
   };
 }

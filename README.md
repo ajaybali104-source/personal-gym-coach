@@ -66,6 +66,30 @@ level, days, minutes, conditions and injury areas and asserts, on every one:
    `render()`, HTML built with template strings, click/change handlers bound via a
    registry. State persists to `localStorage` (key `gym-coach-v1`).
 
+### My gym — equipment-aware plans (PRD ONB-7)
+A **My gym** screen (from Progress, or the Today banner) lets each user:
+
+- **Add photos/videos** of their gym — stored per-profile in **IndexedDB**, on-device.
+- **Scan photos with AI** — lazy-loads TensorFlow.js **MobileNet** in the browser and
+  pre-ticks what it recognizes. ImageNet reliably knows **free weights
+  (dumbbells/barbells)**; gym machines aren't in its classes, so the user ticks those
+  from the checklist. The scan needs a connection the first time (model from CDN);
+  tagging works fully offline.
+- **Tag equipment** from a grouped checklist (free weights / machines / cardio / bars
+  & bands).
+
+The plan builder is then **equipment-aware**: any exercise needing missing gear is
+swapped for an available alternative (**machine → dumbbell → band → bodyweight**),
+with a "what I changed" reason, and cardio uses only a machine the gym has. Each
+exercise's requirements are in `EX_EQUIP`; `hasEquip()` gates selection in `build()`,
+`sessionAlt()` (in-session swap), and the video library's "not in your plan" notes.
+With no gym set, the plan assumes all equipment (prior behaviour). `test.js` checks
+2,520 equipment combinations never surface unavailable gear and stay within time.
+
+> **AI accuracy is limited by design** (on-device, no backend): expect free-weight
+> detection only. Cloud vision (Claude/Google) would detect machines too but needs a
+> backend + sends photos off-device — a documented future option.
+
 ### Login & per-person profiles (device-local, no backend)
 The app opens on a **Sign in** screen. Each person logs in with their **mobile
 number + a PIN** they set; their plan and progress are saved **per login on the

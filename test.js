@@ -3,7 +3,7 @@
  * every build across combinations of conditions, areas, goals, days and minutes
  * must never exceed the time limit and never surface an excluded exercise. */
 
-const { EX, build, foodFor, holdsFor, EMPTY, has, real, num } = require('./app.js');
+const { EX, EX_EQUIP, ALL_EQUIP, hasEquip, build, foodFor, holdsFor, EMPTY, has, real, num } = require('./app.js');
 
 let pass = 0, fail = 0;
 const fails = [];
@@ -83,7 +83,36 @@ check(holdsFor({ ...EMPTY, age: '40', sym: ['none'], cond: ['heart'], clear: 'ye
 check(build({ ...EMPTY, age: '30', h: '170', w: '75', goal: 'lose', days: '3', min: '45', level: 'some', cond: ['ed'], sym: ['none'], area: [], diet: 'veg', habit: ['none'], allergy: ['none'] }, []).goal !== 'lose',
   'Weight-loss goal not replaced for eating disorder');
 
-console.log(`\nTested ${combos} answer combinations.`);
+// --- Equipment-aware builds: never use missing gear; stay within time ---
+const equipSets = [
+  [],                                   // bodyweight only
+  ['dumbbells'],                        // dumbbells only
+  ['dumbbells', 'bench', 'bands'],      // home gym
+  ['dumbbells', 'barbell', 'rack', 'bench', 'pullup'],   // free-weight gym
+  ['chestpress', 'latpulldown', 'legpress', 'legcurl', 'cable', 'rowmachine', 'shoulderpress'], // machines only
+  ['treadmill'],                        // one cardio machine
+  ALL_EQUIP.slice()                     // fully equipped
+];
+let eqCombos = 0;
+for (const sex of ['f', 'm'])
+for (const goal of goals)
+for (const level of levels)
+for (const days of dayOpts)
+for (const min of ['30', '45', '60'])
+for (const equip of equipSets) {
+  eqCombos++;
+  const f = { ...EMPTY, age: '35', h: '172', w: '78', sex, cond: [], sym: ['none'], area: [],
+    when: '', clear: 'yes', diet: 'veg', habit: ['none'], allergy: ['none'], goal, days, min, level };
+  const P = build(f, [], equip);
+  for (const d of P.week) {
+    for (const it of d.items) {
+      check(hasEquip(equip, it.id), `Plan used ${it.id} needing ${JSON.stringify(EX_EQUIP[it.id])} but gym has ${JSON.stringify(equip)}`);
+    }
+    check(d.mins <= num(min), `Equip plan session ${d.name} ran ${d.mins} > ${min}`);
+  }
+}
+
+console.log(`\nTested ${combos} answer combinations + ${eqCombos} equipment combinations.`);
 console.log(`PASS: ${pass}   FAIL: ${fail}`);
 if (fail) { console.log('\nFirst 10 failures:'); fails.slice(0, 10).forEach((m) => console.log('  - ' + m)); process.exit(1); }
 else console.log('All acceptance checks passed.');
