@@ -1,0 +1,5 @@
+# Generated / heavy — reproducible from the committed config + docs
+node_modules/
+www/
+android/
+*.apk

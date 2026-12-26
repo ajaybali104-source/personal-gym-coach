@@ -12,6 +12,18 @@ data on the device.
 
 ---
 
+## Get the app
+
+- **Web / install (iOS + Android):** <https://ajaybali104-source.github.io/personal-gym-coach/>
+  (open in the browser, then "Add to Home Screen" / "Install app").
+- **Android native APK:** <https://github.com/ajaybali104-source/personal-gym-coach/releases/tag/v1.0.0-android>
+  — download `gym-coach.apk`, open it on an Android phone, allow "Install unknown apps".
+  A Capacitor wrapper that bundles the web app (see [`mobile/`](mobile/README.md)).
+- **iOS native:** not built — needs an Apple Developer account + Xcode; `mobile/README.md`
+  has the steps.
+
+---
+
 ## Run it
 
 No build step, no dependencies. Serve the folder with any static server:

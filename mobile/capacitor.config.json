@@ -1,0 +1,9 @@
+{
+  "appId": "com.gymcoach.app",
+  "appName": "Gym Coach",
+  "webDir": "www",
+  "backgroundColor": "#14181C",
+  "android": {
+    "allowMixedContent": true
+  }
+}
