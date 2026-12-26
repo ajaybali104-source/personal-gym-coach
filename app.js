@@ -421,7 +421,7 @@ function syncTrainer(spec) {
 const todayIdx = () => (new Date().getDay() + 6) % 7;
 
 let state = {
-  screen: 'consent',            // consent | intake | hold | app | sess | done | demo
+  screen: 'login',              // login | consent | intake | hold | app | sess | done | demo
   // app tabs: today | week | videos | food | me
   step: 0,
   f: { ...EMPTY },
@@ -434,36 +434,86 @@ let state = {
   wIn: '',
   sess: null,
   demo: null,                   // { list:[ids], i, from }
-  sure: false
+  sure: false,
+  // --- login / device-profile state (no backend) ---
+  user: null,                   // mobile number of the signed-in profile
+  authStep: 'mobile',           // mobile | pin
+  authMode: '',                 // 'unlock' (existing) | 'create' (new)
+  authMobile: '',               // mobile being entered
+  authPin: '',                  // PIN being entered
+  authPin2: '',                 // PIN confirmation (create)
+  authErr: ''
 };
 
-function load() {
+/* ---- device-profile registry (on-device, no backend) ----
+ * REG_KEY -> { session: '<mobile>', users: { '<mobile>': { salt, hash, createdAt } } }
+ * Each profile's app data lives under a namespaced key: `${KEY}::${mobile}`. */
+const REG_KEY = 'gym-coach-users';
+const dataKey = (mobile) => KEY + '::' + (mobile || state.user);
+
+function readReg() { try { return JSON.parse(localStorage.getItem(REG_KEY) || 'null') || { session: null, users: {} }; } catch (e) { return { session: null, users: {} }; } }
+function writeReg(r) { try { localStorage.setItem(REG_KEY, JSON.stringify(r)); } catch (e) {} }
+
+const randSalt = () => {
+  try { const a = new Uint8Array(16); crypto.getRandomValues(a); return Array.from(a, (b) => b.toString(16).padStart(2, '0')).join(''); }
+  catch (e) { return String(Date.now()) + Math.random(); }
+};
+async function hashPin(salt, pin) {
+  try {
+    const data = new TextEncoder().encode(salt + ':' + pin);
+    const buf = await crypto.subtle.digest('SHA-256', data);
+    return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
+  } catch (e) {
+    // Fallback (older/insecure contexts): a simple non-crypto hash. PIN security
+    // here is only a light on-device guard; see README.
+    let h = 0; const s = salt + ':' + pin; for (let i = 0; i < s.length; i++) { h = (h * 31 + s.charCodeAt(i)) | 0; } return 'x' + (h >>> 0).toString(16);
+  }
+}
+const validMobile = (m) => /^[6-9]\d{9}$/.test(m);  // Indian 10-digit mobile
+const validPin = (p) => /^\d{4,6}$/.test(p);
+
+/* Load a signed-in profile's data into state. */
+function loadUserData(mobile) {
+  state.user = mobile;
   let v = null;
-  try { v = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) {}
-  if (!v) return;
-  const f = { ...EMPTY, ...(v.f || {}) };
+  try { v = JSON.parse(localStorage.getItem(dataKey(mobile)) || 'null'); } catch (e) {}
+  const f = { ...EMPTY, ...((v && v.f) || {}) };
   Object.assign(state, {
-    f, blocked: v.blocked || [], kg: v.kg || {}, hist: v.hist || [], weights: v.weights || [],
-    sess: v.sess || null
+    f, blocked: (v && v.blocked) || [], kg: (v && v.kg) || {}, hist: (v && v.hist) || [],
+    weights: (v && v.weights) || [], sess: (v && v.sess) || null, step: 0, tab: 'today', day: todayIdx(), sure: false
   });
-  if (v.ready) {
-    // SES-5: resume an interrupted session across reloads.
-    if (v.screen === 'sess' && v.sess) state.screen = 'sess';
+  if (v && v.ready) {
+    if (v.screen === 'sess' && v.sess) state.screen = 'sess';   // SES-5 resume
     else state.screen = holdsFor(f).length ? 'hold' : 'app';
   } else {
-    state.screen = v.consented ? 'intake' : 'consent';
+    state.screen = v && v.consented ? 'intake' : 'consent';
   }
 }
 
+function load() {
+  const reg = readReg();
+  if (reg.session && reg.users[reg.session]) { loadUserData(reg.session); return; }
+  state.screen = 'login';
+}
+
 function persist() {
+  if (!state.user) return;                 // only the login screens run without a user
   try {
-    localStorage.setItem(KEY, JSON.stringify({
+    localStorage.setItem(dataKey(), JSON.stringify({
       f: state.f, blocked: state.blocked, kg: state.kg, hist: state.hist, weights: state.weights,
       sess: state.sess, screen: state.screen,
-      ready: state.screen !== 'intake' && state.screen !== 'consent',
-      consented: state.screen !== 'consent'
+      ready: state.screen !== 'intake' && state.screen !== 'consent' && state.screen !== 'login',
+      consented: state.screen !== 'consent' && state.screen !== 'login'
     }));
   } catch (e) {}
+}
+
+/* Sign out: keep the profile + its data, just drop the live session. */
+function logout() {
+  const reg = readReg(); reg.session = null; writeReg(reg);
+  destroyTrainer();
+  Object.assign(state, { user: null, screen: 'login', authStep: 'mobile', authMode: '', authMobile: '', authPin: '', authPin2: '', authErr: '', f: { ...EMPTY }, blocked: [], kg: {}, hist: [], weights: [], sess: null, demo: null });
+  render();
 }
 
 function setState(patch, opts) {
@@ -512,7 +562,8 @@ function render() {
   HANDLERS = {}; hidCounter = 0;
   const S = state;
   let html = '';
-  if (S.screen === 'consent') html = viewConsent();
+  if (S.screen === 'login') html = viewLogin();
+  else if (S.screen === 'consent') html = viewConsent();
   else if (S.screen === 'intake') html = viewIntake();
   else if (S.screen === 'hold') html = viewHold();
   else if (S.screen === 'app') html = viewApp();
@@ -532,6 +583,88 @@ function render() {
   } else {
     syncTrainer(null);
   }
+}
+
+/* ------------------------------------------------------------------ *
+ *  Screen: Login (mobile number + PIN device profiles, no backend)
+ * ------------------------------------------------------------------ */
+function viewLogin() {
+  const S = state;
+  const reg = readReg();
+  const err = S.authErr ? `<p style="color:#B01C30; font-weight:600; font-size:15px">${esc(S.authErr)}</p>` : '';
+
+  // Step 1: enter mobile number.
+  if (S.authStep === 'mobile') {
+    const setMob = act((e) => { state.authMobile = (e.target.value || '').replace(/\D/g, '').slice(0, 10); state.authErr = ''; });
+    const cont = act(() => {
+      const m = (state.authMobile || '').replace(/\D/g, '');
+      if (!validMobile(m)) return setState({ authErr: 'Enter a valid 10-digit Indian mobile number.' }, { save: false });
+      const exists = !!readReg().users[m];
+      setState({ authMobile: m, authStep: 'pin', authMode: exists ? 'unlock' : 'create', authPin: '', authPin2: '', authErr: '' }, { save: false });
+    });
+    // Quick-switch chips for profiles already on this device.
+    const mobiles = Object.keys(reg.users);
+    const profiles = mobiles.length ? `
+      <div class="col" style="gap:8px">
+        <p class="muted" style="font-size:14px">Profiles on this device</p>
+        <div style="display:flex; flex-wrap:wrap; gap:8px">
+          ${mobiles.map((m) => { const pick = act(() => setState({ authMobile: m, authStep: 'pin', authMode: 'unlock', authPin: '', authErr: '' }, { save: false })); return `<button class="chip" type="button" data-click="${pick}" style="background:#FFFFFF; border-color:#9AA3AD; color:#14181C">+91 ${esc(m)}</button>`; }).join('')}
+        </div>
+      </div>` : '';
+    return `
+    <div class="scroll" style="padding:40px 20px 20px; display:flex; flex-direction:column; gap:22px">
+      <div class="col" style="gap:8px"><p class="muted">Personal Gym Coach</p><h1 style="font-size:40px">Sign in</h1><p class="muted">Your mobile number keeps your plan and progress on this device.</p></div>
+      <label class="col" style="gap:6px; font-weight:600; font-size:15px">Mobile number
+        <span style="display:flex; align-items:center; gap:8px"><span style="font-weight:700; font-size:20px">+91</span><input class="field" type="tel" inputmode="numeric" autocomplete="tel" placeholder="10-digit number" value="${esc(S.authMobile)}" data-input="${setMob}" style="flex:1; min-width:0"></span>
+      </label>
+      ${err}
+      ${profiles}
+    </div>
+    <div style="padding:12px 20px 20px; background:#FFFFFF; display:flex; flex-direction:column; gap:8px">
+      <button class="main" type="button" data-click="${cont}" style="width:100%">Continue</button>
+      <p class="muted" style="font-size:13px">A PIN secures this profile on this device. No SMS is sent — data never leaves your phone.</p>
+    </div>`;
+  }
+
+  // Step 2: enter / set PIN.
+  const create = S.authMode === 'create';
+  const setPin = act((e) => { state.authPin = (e.target.value || '').replace(/\D/g, '').slice(0, 6); state.authErr = ''; });
+  const setPin2 = act((e) => { state.authPin2 = (e.target.value || '').replace(/\D/g, '').slice(0, 6); state.authErr = ''; });
+  const back = act(() => setState({ authStep: 'mobile', authPin: '', authPin2: '', authErr: '' }, { save: false }));
+  const submit = act(async () => {
+    const pin = (state.authPin || '');
+    if (!validPin(pin)) return setState({ authErr: 'PIN must be 4 to 6 digits.' }, { save: false });
+    const reg2 = readReg(), m = state.authMobile;
+    if (create) {
+      if (pin !== state.authPin2) return setState({ authErr: 'The two PINs don’t match.' }, { save: false });
+      const salt = randSalt(), hash = await hashPin(salt, pin);
+      reg2.users[m] = { salt, hash, createdAt: Date.now() };
+      reg2.session = m; writeReg(reg2);
+      loadUserData(m);           // new profile → consent → intake
+      render();
+    } else {
+      const u = reg2.users[m];
+      const hash = await hashPin(u.salt, pin);
+      if (hash !== u.hash) return setState({ authErr: 'Wrong PIN. Try again.' }, { save: false });
+      reg2.session = m; writeReg(reg2);
+      loadUserData(m);           // existing profile → their saved plan
+      render();
+    }
+  });
+  const pinFields = create
+    ? `<label class="col" style="gap:6px; font-weight:600; font-size:15px">Create a PIN (4–6 digits)<input class="field" type="password" inputmode="numeric" autocomplete="new-password" value="${esc(S.authPin)}" data-input="${setPin}"></label>
+       <label class="col" style="gap:6px; font-weight:600; font-size:15px">Confirm PIN<input class="field" type="password" inputmode="numeric" autocomplete="new-password" value="${esc(S.authPin2)}" data-input="${setPin2}"></label>`
+    : `<label class="col" style="gap:6px; font-weight:600; font-size:15px">Enter your PIN<input class="field" type="password" inputmode="numeric" autocomplete="current-password" value="${esc(S.authPin)}" data-input="${setPin}"></label>`;
+  return `
+  <div class="scroll" style="padding:40px 20px 20px; display:flex; flex-direction:column; gap:22px">
+    <div class="col" style="gap:8px"><p class="muted">+91 ${esc(S.authMobile)}</p><h1 style="font-size:38px">${create ? 'Create your PIN' : 'Enter your PIN'}</h1><p class="muted">${create ? 'You’ll use this PIN to open your profile on this device.' : 'Unlock your saved plan and progress.'}</p></div>
+    ${pinFields}
+    ${err}
+  </div>
+  <div style="padding:12px 20px 20px; background:#FFFFFF; display:flex; flex-direction:column; gap:10px">
+    <button class="main" type="button" data-click="${submit}" style="width:100%">${create ? 'Create profile' : 'Unlock'}</button>
+    <button class="side" type="button" data-click="${back}" style="width:100%">Use a different number</button>
+  </div>`;
 }
 
 /* ------------------------------------------------------------------ *
@@ -847,15 +980,24 @@ function tabProgress(P, f) {
   }
 
   const editAnswers = act(() => setState({ screen: 'intake', step: 0 }, { save: false }));
+  const signOut = act(() => logout());
   const wipe = act(() => {
     if (!S.sure) return setState({ sure: true }, { save: false });
-    try { localStorage.removeItem(KEY); } catch (e) {}
-    setState({ f: { ...EMPTY }, hist: [], weights: [], kg: {}, blocked: [], sure: false, screen: 'consent', step: 0 });
+    const m = S.user;
+    try { localStorage.removeItem(dataKey(m)); } catch (e) {}
+    const reg = readReg(); delete reg.users[m]; if (reg.session === m) reg.session = null; writeReg(reg);
+    destroyTrainer();
+    Object.assign(state, { user: null, screen: 'login', authStep: 'mobile', authMode: '', authMobile: '', authPin: '', authPin2: '', authErr: '', f: { ...EMPTY }, blocked: [], kg: {}, hist: [], weights: [], sess: null, demo: null, sure: false });
+    render();
   });
 
   return `
   <div style="padding:24px 20px; display:flex; flex-direction:column; gap:20px">
     <h1 style="font-size:38px">Your progress</h1>
+    <div class="card" style="display:flex; justify-content:space-between; align-items:center; gap:12px">
+      <div class="col" style="gap:2px"><p class="muted" style="font-size:14px">Signed in as</p><p style="font-weight:700">+91 ${esc(S.user || '')}</p></div>
+      <button class="side" type="button" data-click="${signOut}">Log out</button>
+    </div>
     <div class="card col" style="gap:10px">
       <p style="font-weight:700">${wk} of ${f.days} sessions done this week</p>
       <div style="display:flex; align-items:center; height:60px" aria-hidden="true"><div style="width:34px; height:8px; background:#8B949E"></div><div style="width:10px; height:26px; background:#6B747E; border-radius:2px"></div>${wkPlates}<div style="flex:1; height:8px; margin-left:3px; background:#8B949E; border-radius:0 4px 4px 0"></div></div>
@@ -865,8 +1007,8 @@ function tabProgress(P, f) {
     ${blockedBlock}
     <div class="col" style="gap:10px">
       <button class="side" type="button" data-click="${editAnswers}">Change my answers</button>
-      <button class="side" type="button" data-click="${wipe}" style="color:#B01C30">${S.sure ? 'Tap again to delete everything' : 'Delete my data'}</button>
-      <p class="muted" style="font-size:14px">Your answers and progress stay in this browser on this device. If you clear the browser, they go too.</p>
+      <button class="side" type="button" data-click="${wipe}" style="color:#B01C30">${S.sure ? 'Tap again to delete this profile' : 'Delete my data'}</button>
+      <p class="muted" style="font-size:14px">Your answers and progress are saved on this device under +91 ${esc(S.user || '')}. They aren’t sent anywhere. Delete removes this profile from this device.</p>
     </div>
   </div>`;
 }

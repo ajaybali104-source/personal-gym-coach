@@ -3,7 +3,7 @@
  * Strategy: precache the app shell; serve same-origin requests
  * stale-while-revalidate (instant + self-updating); cache fonts at runtime. */
 
-const CACHE = 'gym-coach-pwa-v3';
+const CACHE = 'gym-coach-pwa-v4';
 const SHELL = [
   './',
   './index.html',

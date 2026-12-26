@@ -66,6 +66,25 @@ level, days, minutes, conditions and injury areas and asserts, on every one:
    `render()`, HTML built with template strings, click/change handlers bound via a
    registry. State persists to `localStorage` (key `gym-coach-v1`).
 
+### Login & per-person profiles (device-local, no backend)
+The app opens on a **Sign in** screen. Each person logs in with their **mobile
+number + a PIN** they set; their plan and progress are saved **per login on the
+device**, namespaced in `localStorage` under `gym-coach-v1::<mobile>`. The profile
+registry (`gym-coach-users`) stores a random salt + **SHA-256 hash** of each PIN —
+never the PIN itself.
+
+- Several people can keep separate data on one device (quick-switch chips list the
+  profiles already on the phone).
+- **Log out** / **Delete my data** live in Progress; the session resumes on reload
+  until you log out.
+- **No SMS / no server.** The user picked a no-backend design, so a real one-time
+  SMS code isn't possible offline — the PIN is the no-backend equivalent of OTP, and
+  health data never leaves the device. PIN security is a light on-device guard, not
+  server-grade auth. Real SMS OTP + cross-device sync would need a backend (Firebase
+  Phone Auth / MSG91 / Twilio) — a documented future add-on.
+- Testers who used the app before this change start a fresh profile (old un-namespaced
+  data isn't migrated).
+
 The screens match the design: **About you** (five-step intake with live BMI),
 **Today**, **During an exercise** (3D trainer, cues, set counter, rest timer, weight
 used), **The week**, and **Food**, plus a **Progress** tab and a safety-hold screen.
